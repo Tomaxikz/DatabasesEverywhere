@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use bollard::{
     errors::Error as BollardError,
     models::{ContainerCreateBody, ContainerUpdateBody, HostConfig},
-    query_parameters::{CreateContainerOptionsBuilder, CreateImageOptionsBuilder},
+    query_parameters::{
+        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectImageOptions,
+    },
 };
 use futures::TryStreamExt;
 use secrecy::ExposeSecret;
@@ -197,7 +199,10 @@ impl DockerRuntime {
         spec: &DockerInstanceSpec,
         body: &mut ContainerCreateBody,
     ) -> Result<(), DockerError> {
-        let image = self.docker.inspect_image(&spec.image).await?;
+        let image = self
+            .docker
+            .inspect_image(&spec.image, None::<InspectImageOptions>)
+            .await?;
         let image_config = image.config.unwrap_or_default();
         let entrypoint = spec
             .entrypoint
@@ -253,7 +258,11 @@ impl DockerRuntime {
         image: &str,
         progress: Option<&(dyn Fn(DockerImagePullProgress) + Send + Sync)>,
     ) -> Result<(), DockerError> {
-        match self.docker.inspect_image(image).await {
+        match self
+            .docker
+            .inspect_image(image, None::<InspectImageOptions>)
+            .await
+        {
             Ok(_) => {
                 tracing::debug!(image, "container image already present");
                 report_pull_progress(progress, image, "image already present");
@@ -317,7 +326,9 @@ impl DockerRuntime {
             }
         }
 
-        self.docker.inspect_image(image).await?;
+        self.docker
+            .inspect_image(image, None::<InspectImageOptions>)
+            .await?;
         tracing::info!(image, "container image pull complete");
         report_pull_progress(progress, image, "image pull complete");
         Ok(())

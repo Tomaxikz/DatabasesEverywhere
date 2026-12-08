@@ -1,7 +1,10 @@
 //! Regression tests for the final review's findings, each of which fails without its fix.
 
+use std::{sync::Arc, time::Duration};
+
 use axum::http::{Method, StatusCode};
 use serde_json::json;
+use tokio::sync::Notify;
 
 use super::{
     boot::recover_groups,
@@ -517,22 +520,13 @@ async fn a_queued_event_for_an_instance_that_is_no_longer_owned_is_reconciled() 
     // Ownership is settled (nothing owns it), and the worker is let go: the consumer runs the
     // whole dispatcher.
     rig.fixture.state.replicas.reload().await?;
+    let reconciled = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *ownership.worker_exit_gate.lock() = Some((Arc::clone(&reconciled), Arc::clone(&release)));
     ownership.release_state_worker();
     super::reconcile::ensure_worker(&rig.fixture.state);
-    for _ in 0..1000 {
-        let status = rig
-            .fixture
-            .state
-            .instances
-            .get(PRIMARY)
-            .await
-            .expect("instance")
-            .status;
-        if status != crate::server::metadata::InstanceStatus::Running {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), reconciled.notified()).await?;
+    release.notify_one();
     let status = rig
         .fixture
         .state

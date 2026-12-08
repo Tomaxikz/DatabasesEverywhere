@@ -258,8 +258,7 @@ async fn capture_snapshot(
 
 fn count_files(root: &std::path::Path) -> Result<u64, String> {
     let mut files = 0_u64;
-    for (index, entry) in walkdir::WalkDir::new(root)
-        .follow_links(false)
+    for (index, entry) in crate::io::files::walk_directory(root)
         .into_iter()
         .enumerate()
     {

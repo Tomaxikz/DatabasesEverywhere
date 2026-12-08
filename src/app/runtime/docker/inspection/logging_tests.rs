@@ -98,13 +98,13 @@ async fn history_is_bounded_and_dropping_a_live_reader_closes_the_stream() -> an
                     let inspection = inspection.clone();
                     let dropped = dropped.clone();
                     async move {
-                        let body = if request.uri().path().ends_with("/json") {
-                            Body::from(inspection)
+                        let (content_type, body) = if request.uri().path().ends_with("/json") {
+                            ("application/json", Body::from(inspection))
                         } else {
                             assert!(request.uri().path().ends_with("/logs"));
                             let query = request.uri().query().expect("expected a value from query");
                             assert!(query.contains("tail="));
-                            if query.contains("follow=true") {
+                            let body = if query.contains("follow=true") {
                                 let guard = StreamDropped(
                                     dropped.lock().expect("lock should succeed").take(),
                                 );
@@ -123,11 +123,12 @@ async fn history_is_bounded_and_dropping_a_live_reader_closes_the_stream() -> an
                                 let mut history = "old line\n".repeat(160_000);
                                 history.push_str("PASSWORD=\"hidden-secret\"\nimportant tail\n");
                                 Body::from(frame(1, history.as_bytes()))
-                            }
+                            };
+                            ("application/vnd.docker.multiplexed-stream", body)
                         };
                         Ok::<_, Infallible>(
                             Response::builder()
-                                .header("Content-Type", "application/vnd.docker.raw-stream")
+                                .header("Content-Type", content_type)
                                 .body(body)
                                 .expect("body should succeed"),
                         )

@@ -4,7 +4,7 @@ use bollard::{
     container::LogOutput,
     errors::Error as BollardError,
     models::{ContainerInspectResponse, ContainerStatsResponse, HostConfigLogConfig},
-    query_parameters::{LogsOptionsBuilder, StatsOptionsBuilder},
+    query_parameters::{InspectImageOptions, LogsOptionsBuilder, StatsOptionsBuilder},
 };
 use futures::{StreamExt, TryStreamExt};
 use secrecy::SecretString;
@@ -507,7 +507,11 @@ impl DockerRuntime {
         let Some(container_image_id) = trimmed_non_empty(response.image) else {
             return Ok(None);
         };
-        let resolved = match self.docker.inspect_image(&reference).await {
+        let resolved = match self
+            .docker
+            .inspect_image(&reference, None::<InspectImageOptions>)
+            .await
+        {
             Ok(image) => image,
             Err(BollardError::DockerResponseServerError {
                 status_code: 404, ..

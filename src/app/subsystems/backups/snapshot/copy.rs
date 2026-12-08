@@ -22,9 +22,8 @@ pub(super) fn copy_snapshot(
     fs::create_dir(destination).map_err(|error| format!("{}: {error}", destination.display()))?;
     copy_mode(source, destination)?;
     let mut stats = CopyStats::default();
-    for (index, entry) in walkdir::WalkDir::new(source)
+    for (index, entry) in crate::io::files::walk_directory(source)
         .min_depth(1)
-        .follow_links(false)
         .into_iter()
         .enumerate()
     {

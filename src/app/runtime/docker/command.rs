@@ -559,14 +559,14 @@ fn redacted_operation(command: &[String]) -> String {
         .unwrap_or_else(|| "[empty command]".to_string())
 }
 
-async fn bounded_recovery_step(
+async fn bounded_recovery_step<T>(
     container: &str,
     operation: &str,
     step: &str,
-    action: impl Future<Output = Result<(), BollardError>>,
+    action: impl Future<Output = Result<T, BollardError>>,
 ) -> Result<(), DockerError> {
     match tokio::time::timeout(DOCKER_EXEC_RECOVERY_STEP_TIMEOUT, action).await {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(_)) => Ok(()),
         Ok(Err(source)) => Err(exec_recovery_error(container, operation, source)),
         Err(_) => Err(exec_recovery_error(
             container,

@@ -101,9 +101,8 @@ pub(super) fn copy_frozen(
 }
 
 fn copy_live(data: &Path, destination: &Path, budget: &mut Budget<'_>) -> Result<(), String> {
-    let walk = walkdir::WalkDir::new(data)
+    let walk = crate::io::files::walk_directory(data)
         .min_depth(1)
-        .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
             let Ok(relative) = entry.path().strip_prefix(data) else {
@@ -143,9 +142,8 @@ fn graft_parts(
     destination: &Path,
     budget: &mut Budget<'_>,
 ) -> Result<(), String> {
-    for entry in walkdir::WalkDir::new(shadow)
+    for entry in crate::io::files::walk_directory(shadow)
         .min_depth(1)
-        .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
             let Ok(relative) = entry.path().strip_prefix(shadow) else {
@@ -273,10 +271,9 @@ pub(super) fn count_parts(root: &Path) -> Result<u64, String> {
         return Ok(0);
     }
     let mut parts = 0_u64;
-    for entry in walkdir::WalkDir::new(&store)
+    for entry in crate::io::files::walk_directory(&store)
         .min_depth(PART_DEPTH - 1)
         .max_depth(PART_DEPTH - 1)
-        .follow_links(false)
     {
         let entry = entry.map_err(|error| error.to_string())?;
         if !entry.file_type().is_dir() {

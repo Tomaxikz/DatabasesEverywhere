@@ -6,8 +6,8 @@ use crate::{
 use bollard::{
     models::{ContainerCreateBody, HostConfig},
     query_parameters::{
-        CreateContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-        RemoveContainerOptions, StartContainerOptions, WaitContainerOptions,
+        CreateContainerOptionsBuilder, InspectImageOptions, ListContainersOptionsBuilder,
+        LogsOptionsBuilder, RemoveContainerOptions, StartContainerOptions, WaitContainerOptions,
     },
 };
 use futures::TryStreamExt;
@@ -75,7 +75,7 @@ impl DockerRuntime {
     ) -> Result<(String, String), String> {
         let image_id = self
             .docker
-            .inspect_image(image)
+            .inspect_image(image, None::<InspectImageOptions>)
             .await
             .map_err(|error| error.to_string())?
             .id

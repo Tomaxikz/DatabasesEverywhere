@@ -682,9 +682,8 @@ async fn check_budget(spec: &BackupHelperSpec) -> Result<(), BackupHelperError> 
 /// Symbolic links are not followed; entries that disappear while the tool runs are skipped.
 fn staging_bytes(root: &Path, stop_after: u64) -> Result<u64, IoError> {
     let mut total = 0_u64;
-    for (index, entry) in walkdir::WalkDir::new(root)
+    for (index, entry) in crate::io::files::walk_directory(root)
         .min_depth(1)
-        .follow_links(false)
         .into_iter()
         .enumerate()
     {

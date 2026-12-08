@@ -7,6 +7,11 @@ use std::{
 
 const SNAPSHOT_COPY_BUFFER_BYTES: usize = 64 * 1024;
 
+/// Bound open descriptors even when several deep database directories are walked at once.
+pub(crate) fn walk_directory(root: &Path) -> walkdir::WalkDir {
+    walkdir::WalkDir::new(root).max_open(10).follow_links(false)
+}
+
 pub(crate) fn ignore_missing(result: std::io::Result<()>) -> std::io::Result<()> {
     match result {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

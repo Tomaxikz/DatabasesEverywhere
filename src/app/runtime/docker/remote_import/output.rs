@@ -14,7 +14,6 @@ use std::{
     path::Path,
     time::Duration,
 };
-use walkdir::WalkDir;
 
 pub(super) async fn measure_work_directory(
     path: &Path,
@@ -34,9 +33,8 @@ pub(super) async fn measure_work_directory(
 pub(super) fn measure_work_dir_sync(root: &Path, stop_after: u64) -> Result<u64, IoError> {
     let invalid = |reason: &str| IoError::new(ErrorKind::InvalidData, reason);
     let mut total = 0_u64;
-    for (index, entry) in WalkDir::new(root)
+    for (index, entry) in crate::io::files::walk_directory(root)
         .min_depth(1)
-        .follow_links(false)
         .into_iter()
         .enumerate()
     {

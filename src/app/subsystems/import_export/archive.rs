@@ -378,9 +378,8 @@ pub(super) fn collect_regular_files(
     files: &mut Vec<PathBuf>,
 ) -> Result<(), std::io::Error> {
     let invalid = |reason: String| std::io::Error::new(std::io::ErrorKind::InvalidData, reason);
-    for (index, entry) in walkdir::WalkDir::new(dir)
+    for (index, entry) in crate::io::files::walk_directory(dir)
         .min_depth(1)
-        .follow_links(false)
         .into_iter()
         .enumerate()
     {

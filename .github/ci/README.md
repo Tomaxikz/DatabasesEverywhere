@@ -81,7 +81,7 @@ publishing, not the independently published native GitHub release binaries.
 Requires Linux, Docker, Maven, JDK 21, and OpenSSL:
 
 ```bash
-bash .github/ci/mysql-driver-matrix.sh mysql mysql:8.4 26.7.0
+bash .github/ci/mysql-driver-matrix.sh mysql mysql:8.4 26.10.0
 ```
 
 The MySQL driver matrix is shared by CI and release.
