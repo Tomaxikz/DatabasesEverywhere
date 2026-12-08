@@ -136,6 +136,33 @@ pub fn parse_startup_route(bytes: &[u8]) -> Result<StartupRoute, PostgresParseEr
     Ok(StartupRoute { user, database })
 }
 
+/// What a proxy login's startup packet may not carry. Read only for proxy logins, so the
+/// ordinary parse is untouched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ProxyStartupFlags {
+    /// Some startup key appears more than once. PostgreSQL honours the last occurrence while
+    /// a log or a middlebox may read the first, so the proxy refuses any repetition rather
+    /// than forwarding an ambiguous packet.
+    pub(crate) duplicate_key: bool,
+    /// The connection asks for a walsender (`replication=...`) session.
+    pub(crate) replication: bool,
+}
+
+pub(crate) fn proxy_startup_flags(bytes: &[u8]) -> Result<ProxyStartupFlags, PostgresParseError> {
+    parse_startup_route(bytes)?;
+    let mut flags = ProxyStartupFlags::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut parts = bytes[STARTUP_HEADER_LEN..].split(|byte| *byte == 0);
+    while let Some(key) = parts.next() {
+        if key.is_empty() || parts.next().is_none() {
+            break;
+        }
+        flags.duplicate_key |= !seen.insert(key);
+        flags.replication |= key == b"replication";
+    }
+    Ok(flags)
+}
+
 pub fn startup_packet_with_database(
     bytes: &[u8],
     database: &str,
@@ -206,6 +233,30 @@ mod tests {
 
         assert_eq!(route.database, None);
 
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_flags_report_duplicate_identity_keys_and_replication() -> anyhow::Result<()> {
+        let plain = startup_packet(&[("user", "px"), ("database", "db")]);
+        assert_eq!(proxy_startup_flags(&plain)?, ProxyStartupFlags::default());
+        let twice = startup_packet(&[("user", "px"), ("user", "tenant")]);
+        assert!(proxy_startup_flags(&twice)?.duplicate_key);
+        let databases = startup_packet(&[("user", "px"), ("database", "a"), ("database", "b")]);
+        assert!(proxy_startup_flags(&databases)?.duplicate_key);
+        // Any key, not only the identity ones.
+        let options =
+            startup_packet(&[("user", "px"), ("options", "-c a=1"), ("options", "-c b=2")]);
+        assert!(proxy_startup_flags(&options)?.duplicate_key);
+        let application = startup_packet(&[
+            ("user", "px"),
+            ("application_name", "a"),
+            ("application_name", "b"),
+        ]);
+        assert!(proxy_startup_flags(&application)?.duplicate_key);
+        let walsender = startup_packet(&[("user", "px"), ("replication", "database")]);
+        assert!(proxy_startup_flags(&walsender)?.replication);
+        assert!(proxy_startup_flags(b"\0\0\0\x08\0\x03\0\0").is_err());
         Ok(())
     }
 

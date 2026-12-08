@@ -43,6 +43,13 @@ pub async fn delete_instance(
         },
     )?;
     deployment::ensure_no_active_migration(&state, &instance_id).await?;
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "deleting it",
+    )
+    .await?;
 
     if metadata.deployment_mode == crate::server::placement::DeploymentMode::Shared {
         return shared::delete(&state, metadata, purge_authorization.reason()).await;

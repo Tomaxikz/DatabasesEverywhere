@@ -55,6 +55,16 @@ impl SecretStore {
         Self::from_key(key_bytes)
     }
 
+    /// A random key that exists only in memory, for tests that need no key file.
+    #[cfg(test)]
+    pub(crate) fn ephemeral() -> Result<Self, SecretStoreError> {
+        let mut key = [0u8; KEY_LEN];
+        SystemRandom::new()
+            .fill(&mut key)
+            .map_err(|_| SecretStoreError::Crypto("failed to generate metadata key".into()))?;
+        Self::from_key(key)
+    }
+
     fn from_key(key_bytes: [u8; KEY_LEN]) -> Result<Self, SecretStoreError> {
         let unbound = UnboundKey::new(&aead::AES_256_GCM, &key_bytes)
             .map_err(|_| SecretStoreError::Crypto("failed to initialize metadata key".into()))?;

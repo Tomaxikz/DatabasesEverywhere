@@ -74,6 +74,10 @@ impl DockerEnv {
     }
 }
 
+/// Where a replica member's container sees its daemon-owned relay directory. It is the one
+/// read-only mount whose source is a directory; every other read-only mount is a single file.
+pub const RELAY_MOUNT_TARGET: &str = "/run/dbev-upstream";
+
 #[derive(Debug, Clone)]
 pub struct DockerMount {
     pub source: PathBuf,

@@ -179,7 +179,17 @@ impl SoftDiskRuntime for AppStateSoftDiskRuntime {
             if !self.persist_disk_block(target, exceeded).await? {
                 return Ok(StopOutcome::SkippedStale);
             }
-            crate::server::disk::soft::stop_with_kill_fallback(self, target, grace).await
+            let outcome =
+                crate::server::disk::soft::stop_with_kill_fallback(self, target, grace).await?;
+            // The container is confirmed stopped; a replica member's reported state must
+            // follow, while the disk block above stays in force.
+            crate::subsystems::replicas::recovery::note_member_stopped(
+                &self.state,
+                &target.instance_id,
+                "Stopped because its disk limit was reached.",
+            )
+            .await;
+            Ok(outcome)
         })
     }
 }

@@ -98,6 +98,7 @@ pub(crate) async fn inventory(
     registrar: &dyn OwnedResourceRegistrar,
 ) -> Result<MysqlInventory, StrategyError> {
     let spec = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,

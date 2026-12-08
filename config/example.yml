@@ -82,6 +82,37 @@ tether:
   #     protocol: postgres
   forwards: []
 
+replicas:
+  # Replica proxies: one client login in front of a primary PostgreSQL database
+  # and its physical standbys. Off by default: turning it on lets the panel
+  # replace a database's contents and changes who may start enrolled
+  # containers. Only dedicated PostgreSQL instances on this node can join.
+  # Nothing below is read unless enabled is true, and the setting cannot be
+  # changed through the API. /api/system reports replica_proxies: true only
+  # while it is enabled. Turning it off stops every enrolled database (they
+  # keep their data and journals, and no standby ever becomes a writer) and
+  # closes every relay; turning it on again resumes recovery before any route
+  # opens.
+  # Replicas are physical standbys: a replica's own contents are replaced by a
+  # base backup of the primary (refused unless the target is empty or the
+  # request says wipe), so the replica needs room for its old data plus a copy
+  # of the primary, and both must run the same image.
+  # While enabled, the proxy login namespace (px_ followed by 20 lowercase hex
+  # characters) is reserved: creating an ordinary PostgreSQL instance whose
+  # login has that form is refused with login_reserved, so a login the panel
+  # generates for a proxy can never be shadowed by a regular database. Nodes
+  # with replicas disabled accept every login they accepted before.
+  # PostgreSQL 17 or newer is required for members: maintenance sessions turn
+  # event triggers off when they connect.
+  enabled: false
+  # Host clients use to reach this node's PostgreSQL gateway (an IP or DNS
+  # name, no scheme or port). It is handed out as the proxy endpoint, so it
+  # must be reachable by clients; wildcard addresses are refused.
+  public_host: ""
+  # Port clients connect to when it differs from the postgres listener's port
+  # (NAT, port mapping). Empty uses the listener's port.
+  # public_port: 5432
+
 api:
   # The network (TCP) API the panel calls. Set false on a standalone node: no
   # TCP listener opens, the panel cannot reach the node, and only the socket

@@ -14,10 +14,11 @@ const ADMIN_PASSWORD: &str = "integration-admin-password";
 const DATABASE: &str = "integration_db";
 const TENANT: &str = "integration_user";
 const TENANT_PASSWORD: &str = "integration-tenant-password";
+const REPLICATION_PASSWORD: &str = "integration-replication-password";
 
 #[test]
 #[ignore = "requires a local Docker daemon and postgres:18.4 image"]
-fn postgres_18_provisions_a_restricted_tenant_on_an_admin_owned_database() -> anyhow::Result<()> {
+fn postgres_18_provisions_a_restricted_tenant_that_owns_its_database() -> anyhow::Result<()> {
     use anyhow::Context as _;
 
     let name = format!("dbev-postgres-test-{}", uuid::Uuid::new_v4().simple());
@@ -65,9 +66,11 @@ fn postgres_18_provisions_a_restricted_tenant_on_an_admin_owned_database() -> an
         "PostgreSQL hardening failed: {}",
         String::from_utf8_lossy(&hardened.stderr)
     );
+    // The fixture provisions the tenant by SQL alone, so this first pass is the one that
+    // creates the daemon's replication role (production provisioning hardens in the same step).
     assert_eq!(
         String::from_utf8_lossy(&hardened.stdout).lines().last(),
-        Some("already_hardened")
+        Some("hardened")
     );
     let repeated = run_hardening(&name);
     assert!(repeated.status.success());
@@ -102,7 +105,8 @@ fn postgres_18_provisions_a_restricted_tenant_on_an_admin_owned_database() -> an
             ADMIN,
             "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()",
         ),
-        ADMIN
+        TENANT,
+        "dedicated provisioning assigns the database to the tenant role"
     );
 
     let tenant = Command::new("docker")
@@ -215,6 +219,8 @@ fn run_hardening(name: &str) -> std::process::Output {
             &format!("DBE_POSTGRES_ADMIN_PASSWORD={ADMIN_PASSWORD}"),
             "-e",
             "DBE_INVALID_PASSWORD=definitely-wrong",
+            "-e",
+            &format!("DBE_REPLICATION_PASSWORD={REPLICATION_PASSWORD}"),
             name,
             "sh",
             "-c",

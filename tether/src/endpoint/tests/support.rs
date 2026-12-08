@@ -25,7 +25,6 @@ pub struct Kit {
     authority_pem: String,
 }
 
-/// One subject-alternative-name entry of a certificate to issue.
 #[derive(Clone, Copy)]
 pub enum San<'a> {
     Dns(&'a str),
@@ -33,7 +32,6 @@ pub enum San<'a> {
     Uri(&'a str),
 }
 
-/// A certificate and its key, issued with whatever names a test asks for.
 pub struct Issued {
     pub cert_pem: String,
     pub key_pem: String,
@@ -41,9 +39,13 @@ pub struct Issued {
 }
 
 pub fn authority() -> Authority {
+    authority_with(&rcgen::PKCS_ECDSA_P256_SHA256)
+}
+
+pub fn authority_with(algorithm: &'static rcgen::SignatureAlgorithm) -> Authority {
     let mut params = CertificateParams::new(Vec::<String>::new()).expect("authority params");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let key = KeyPair::generate().expect("authority key");
+    let key = KeyPair::generate_for(algorithm).expect("authority key");
     let cert = params.self_signed(&key).expect("authority certificate");
     Authority {
         cert_pem: cert.pem(),
@@ -71,7 +73,7 @@ impl Authority {
                 San::Uri(uri) => SanType::URI((*uri).try_into().expect("uri")),
             });
         }
-        let key = KeyPair::generate().expect("node key");
+        let key = KeyPair::generate_for(self.issuer.key().algorithm()).expect("node key");
         let cert = params
             .signed_by(&key, &self.issuer)
             .expect("node certificate");
@@ -143,7 +145,6 @@ impl Authorizer for AllowAll {
     }
 }
 
-/// Refuses exactly one target name.
 pub struct Deny(pub &'static str);
 
 impl Authorizer for Deny {
@@ -184,7 +185,6 @@ pub fn peer(tether: &Tether) -> Peer {
     }
 }
 
-/// An accepted inbound stream with who opened it and for what.
 pub struct Accepted {
     pub peer: NodeId,
     pub target: TargetId,

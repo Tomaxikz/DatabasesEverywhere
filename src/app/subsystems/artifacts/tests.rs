@@ -134,6 +134,12 @@ async fn temporary_download_url_is_single_use_and_path_scoped() -> anyhow::Resul
         .1
         .to_string();
 
+    let query = super::types::DownloadQuery {
+        token: token.clone(),
+    };
+    assert!(!format!("{query:?}").contains(&token));
+    assert!(!format!("{ticket:?}").contains(&token));
+
     let mismatch = download(
         &state,
         &token,

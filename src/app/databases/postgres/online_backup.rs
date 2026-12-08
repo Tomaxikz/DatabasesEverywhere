@@ -150,6 +150,7 @@ async fn load_plan(
     let (admin, replication) = static_gate(ctx)?;
     let (user, database) = bootstrap_login(ctx).await?;
     let spec = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{PREFLIGHT_HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,
@@ -234,6 +235,7 @@ async fn capture_tree(
     let (_admin, replication) = replication_secrets(ctx)?;
     let pgdata = format!("{BACKUP_HELPER_STAGING}/{DATA_ROOT}");
     let spec = BackupHelperSpec {
+        owner: None,
         name: tag,
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,
@@ -292,6 +294,7 @@ async fn verify_capture(
     }
     let pgdata = format!("{BACKUP_HELPER_STAGING}/{DATA_ROOT}");
     let spec = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{VERIFY_HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,

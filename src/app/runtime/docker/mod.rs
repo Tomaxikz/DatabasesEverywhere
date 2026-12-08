@@ -38,7 +38,7 @@ pub use remote_import::{
     IMPORT_HELPER_INPUT_PATH, ImportHelperInput, ImportHelperNetwork, RemoteImportHelperSpec,
 };
 pub use security::DockerSecurityPolicy;
-pub use spec::{DockerEnv, DockerInstanceSpec, DockerMount};
+pub use spec::{DockerEnv, DockerInstanceSpec, DockerMount, RELAY_MOUNT_TARGET};
 pub use stream_exec::{ExecInputFile, ExecStreamResult, ShellExec};
 
 use std::time::Duration;

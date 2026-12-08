@@ -111,6 +111,14 @@ pub async fn reset_instance_password(
         .import_export_jobs
         .try_admit_exclusive(&instance_id)
         .map_err(|error| password_admission_error(&instance_id, error))?;
+    // Holding exclusive job admission also keeps a group from reserving the instance.
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "changing its password",
+    )
+    .await?;
     let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
     let worker_instance_id = instance_id.clone();
     tokio::spawn(async move {

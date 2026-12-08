@@ -46,7 +46,7 @@ fn running_as_desired(metadata: &InstanceMetadata) -> bool {
 pub(crate) async fn sync_compatibility(state: &AppState) -> CompatibilityBootSummary {
     let instances = state
         .instances
-        .list()
+        .list_unowned()
         .await
         .into_iter()
         .filter(|metadata| {
@@ -74,6 +74,9 @@ pub(crate) async fn sync_compatibility(state: &AppState) -> CompatibilityBootSum
 
 async fn reconcile_one(state: &AppState, snapshot: InstanceMetadata) -> InstanceBootOutcome {
     let operation = state.instance_locks.lock(&snapshot.instance_id).await;
+    if state.instances.is_lifecycle_owned(&snapshot.instance_id) {
+        return InstanceBootOutcome::default();
+    }
     let Some(metadata) = state.instances.get(&snapshot.instance_id).await else {
         return InstanceBootOutcome::default();
     };

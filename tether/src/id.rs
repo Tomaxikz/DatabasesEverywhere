@@ -1,5 +1,3 @@
-//! Validated names for nodes and for the database instances streams are opened to.
-
 use std::{fmt, str::FromStr};
 
 /// Longest accepted [`NodeId`], the limit of one DNS label.

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt};
 
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
@@ -51,13 +51,21 @@ fn ws_scopes_schema() -> utoipa::openapi::Array {
     utoipa::openapi::Array::new(crate::routes::openapi::literal(scopes.map(Into::into)))
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[schema(as = WsTokenResponse)]
 pub struct IssueWsTokenResponse {
     #[schema(schema_with = crate::routes::openapi::literals::bearer)]
     pub token_type: &'static str,
     pub token: String,
     pub expires_at_unix: i64,
+}
+
+impl fmt::Debug for IssueWsTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IssueWsTokenResponse")
+            .field("expires_at_unix", &self.expires_at_unix)
+            .finish_non_exhaustive()
+    }
 }
 
 #[utoipa::path(
@@ -276,6 +284,18 @@ mod tests {
             Err(ApiError::BadRequest(_))
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn issued_token_is_visible_only_in_the_wire_response() -> anyhow::Result<()> {
+        let response = IssueWsTokenResponse {
+            token_type: "Bearer",
+            token: "test-only-ws-credential".into(),
+            expires_at_unix: 100,
+        };
+        assert_eq!(serde_json::to_value(&response)?["token"], response.token);
+        assert!(!format!("{response:?}").contains(&response.token));
         Ok(())
     }
 

@@ -72,6 +72,13 @@ pub(crate) async fn import_entry(
     match media_type.as_str() {
         "application/json" => {
             let ApiJson(request) = ApiJson::<ImportRequest>::from_request(request, &state).await?;
+            crate::subsystems::replicas::guards::ensure_not_member(
+                &state,
+                &instance_id,
+                auth.token_name(),
+                "importing into it",
+            )
+            .await?;
             Ok(queue_import_instance(&state, &instance_id, ImportOptions::from(&request))
                 .await?
                 .into_response())

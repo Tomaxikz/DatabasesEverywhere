@@ -10,6 +10,7 @@ pub mod load;
 mod origins;
 pub mod path_policy;
 mod paths;
+mod replicas;
 mod scheduler;
 mod security;
 mod sensitive;
@@ -31,18 +32,19 @@ pub use limits::RuntimeLimits;
 pub use listeners::{ApiConfig, ApiSslConfig, ClickhouseConfig, ListenerConfig, TlsConfig};
 pub(crate) use origins::{normalize_http_origin, normalize_remote_import_host, url_origin};
 pub use paths::PathConfig;
+pub use replicas::ReplicasConfig;
 pub use scheduler::ImportExportSchedulerConfig;
 pub use security::{PidsLimitConfig, RemoteImportSecurityConfig, SecurityConfig};
 pub use sensitive::SensitiveString;
 pub use tether::{TETHER_PROTOCOLS, TetherConfig, TetherForwardConfig, TetherPeerConfig};
 
-use std::{ops::Deref, sync::Arc};
+use std::{fmt, ops::Deref, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
 use crate::utils::constants::ports;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub debug: bool,
@@ -72,6 +74,17 @@ pub struct Config {
     pub images: ImageConfig,
     pub paths: PathConfig,
     pub tether: TetherConfig,
+    pub replicas: ReplicasConfig,
+}
+
+// Only opt non-secret fields into diagnostics as configuration grows.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("uuid", &self.uuid)
+            .field("debug", &self.debug)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Config {
@@ -102,6 +115,7 @@ impl Default for Config {
             images: ImageConfig::default(),
             paths: PathConfig::default(),
             tether: TetherConfig::default(),
+            replicas: ReplicasConfig::default(),
         }
     }
 }

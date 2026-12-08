@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -15,7 +16,7 @@ pub struct ApiToken {
 #[derive(Debug)]
 struct NamedToken {
     name: Arc<str>,
-    token: Arc<str>,
+    token: SecretString,
     scopes: Arc<[String]>,
     rate_limit_fingerprint: [u8; 32],
 }
@@ -46,6 +47,15 @@ impl ApiToken {
         Self::with_full_access_token(config.token_id.clone(), config.token.clone())
     }
 
+    /// One token limited to `scopes`, for tests of scope enforcement.
+    #[cfg(test)]
+    pub(crate) fn with_scopes(name: &str, token: &str, scopes: &[&str]) -> Self {
+        let scopes = scopes.iter().map(|scope| scope.to_string()).collect();
+        Self {
+            tokens: vec![named_token(name.to_string(), token.to_string(), scopes)].into(),
+        }
+    }
+
     fn with_full_access_token(name: String, token: String) -> Self {
         let tokens = if token.trim().is_empty() {
             Vec::new()
@@ -73,8 +83,8 @@ impl ApiToken {
 
     fn accepted_named_token(&self, token: &str) -> Option<&NamedToken> {
         self.tokens.iter().find(|expected| {
-            token.len() == expected.token.len()
-                && bool::from(token.as_bytes().ct_eq(expected.token.as_bytes()))
+            let stored = expected.token.expose_secret().as_bytes();
+            bool::from(token.as_bytes().ct_eq(stored))
         })
     }
 }
@@ -86,7 +96,7 @@ fn named_token(name: String, token: String, scopes: Vec<String>) -> NamedToken {
     fingerprint.update(name.as_bytes());
     NamedToken {
         name: Arc::from(name),
-        token: Arc::from(token),
+        token: SecretString::from(token),
         scopes: scopes.into(),
         rate_limit_fingerprint: fingerprint.finalize().into(),
     }
@@ -130,6 +140,22 @@ mod tests {
         assert_eq!(accepted.name.as_ref(), "panel-a");
         assert!(accepted.has_scope(scopes::INSTANCES_READ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn debug_output_omits_authentication_secrets() -> anyhow::Result<()> {
+        let config = crate::config::Config {
+            token: "test-only-bearer-credential".into(),
+            jwt_signing_key: "test-only-signing-credential".into(),
+            ..Default::default()
+        };
+        let registry = ApiToken::from_config(&config);
+        let runtime = crate::config::RuntimeConfig::new(config)?;
+        for output in [format!("{registry:?}"), format!("{runtime:#?}")] {
+            assert!(!output.contains(&runtime.token));
+            assert!(!output.contains(&runtime.jwt_signing_key));
+        }
         Ok(())
     }
 }

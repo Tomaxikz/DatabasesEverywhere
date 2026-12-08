@@ -30,13 +30,10 @@ pub use config::{
 pub use incoming::Incoming;
 pub use stream::Stream;
 
-/// Application close code for an orderly [`Tether::shutdown`].
 const CLOSE_SHUTDOWN: VarInt = VarInt::from_u32(1);
 /// Application close code for a peer whose certificate does not name exactly one node.
 const CLOSE_IDENTITY: VarInt = VarInt::from_u32(2);
-/// Application close code when the last [`Tether`] handle is dropped.
 const CLOSE_DROPPED: VarInt = VarInt::from_u32(3);
-/// Application close code for a connection over the connection limits.
 const CLOSE_LIMIT: VarInt = VarInt::from_u32(4);
 /// Application close code for a connection the dialer no longer wants because the peer moved.
 const CLOSE_SUPERSEDED: VarInt = VarInt::from_u32(5);
@@ -89,14 +86,12 @@ pub enum OpenError {
     /// version it supports.
     #[error("the peer speaks protocol versions up to {peer_max} only")]
     UnsupportedVersion { peer_max: u16 },
-    /// The request context is longer than [`MAX_CONTEXT_LEN`](crate::wire::MAX_CONTEXT_LEN).
     #[error("the request context is too long")]
     ContextTooLong,
     #[error(transparent)]
     Wire(#[from] WireError),
     #[error("timed out")]
     Timeout,
-    /// This endpoint has been shut down.
     #[error("the endpoint is closed")]
     Closed,
 }
@@ -248,7 +243,6 @@ impl Tether {
         }
     }
 
-    /// Number of live outbound connections. For metrics and tests.
     pub fn outbound_connections(&self) -> usize {
         self.inner.outbound.live()
     }
@@ -287,7 +281,6 @@ impl Tether {
         self.inner.inbound.accepted_connections()
     }
 
-    /// Inbound connections currently counted against the limits.
     #[cfg(test)]
     fn live_inbound(&self) -> usize {
         self.inner.inbound.live_connections()
@@ -308,13 +301,11 @@ impl Tether {
         self.inner.inbound.handshakes_in_use()
     }
 
-    /// Streams waiting in the accept queue.
     #[cfg(test)]
     fn queued_incoming(&self) -> usize {
         self.inner.inbound.queued()
     }
 
-    /// Whether an `accept` call is parked on the queue.
     #[cfg(test)]
     fn accept_waiting(&self) -> bool {
         self.inner.accept_rx.try_lock().is_err()

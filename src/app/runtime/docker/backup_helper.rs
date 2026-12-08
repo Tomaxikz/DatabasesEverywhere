@@ -13,7 +13,7 @@ use std::{
 use bollard::{
     container::{AttachContainerResults, LogOutput},
     errors::Error as BollardError,
-    models::{ContainerCreateBody, HostConfig, HostConfigLogConfig},
+    models::{ContainerCreateBody, ContainerInspectResponse, HostConfig, HostConfigLogConfig},
     query_parameters::{
         AttachContainerOptionsBuilder, CreateContainerOptionsBuilder, InspectContainerOptions,
         RemoveContainerOptions, StartContainerOptions, WaitContainerOptions,
@@ -69,6 +69,10 @@ static SUPERVISORS: LazyLock<SyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>> =
 
 #[derive(Clone)]
 pub struct BackupHelperSpec {
+    /// The host uid and gid of the staging directory, verified through a descriptor. The
+    /// runtime maps them to the helper's container user. Without it the owner of the socket directory (or
+    /// staging directory) is read by a following `stat`, which a tenant-writable path can lie to.
+    pub owner: Option<(u32, u32)>,
     pub name: String,
     pub instance_id: String,
     pub image: String,
@@ -271,23 +275,25 @@ impl DockerRuntime {
         let timed_out = || BackupHelperError::TimedOut {
             seconds: spec.timeout.as_secs().max(1),
         };
-        let AttachContainerResults { mut output, .. } = tokio::time::timeout_at(
-            deadline,
-            self.docker.attach_container(
-                &spec.name,
-                Some(
-                    AttachContainerOptionsBuilder::default()
-                        .stream(true)
-                        .stdin(false)
-                        .stdout(true)
-                        .stderr(true)
-                        .build(),
-                ),
+        let attach = self.docker.attach_container(
+            &spec.name,
+            Some(
+                AttachContainerOptionsBuilder::default()
+                    .stream(true)
+                    .stdin(false)
+                    .stdout(true)
+                    .stderr(true)
+                    .build(),
             ),
-        )
-        .await
-        .map_err(|_| timed_out())?
-        .map_err(DockerError::from)?;
+        );
+        // Attaching is read-only. Cancellation before the stream is ready can immediately
+        // hand the already-created container to cleanup, including while its process is stopped.
+        let AttachContainerResults { mut output, .. } = tokio::select! {
+            _ = &mut *cancelled => return Err(BackupHelperError::Cancelled),
+            result = tokio::time::timeout_at(deadline, attach) => {
+                result.map_err(|_| timed_out())?.map_err(DockerError::from)?
+            }
+        };
         tokio::time::timeout_at(
             deadline,
             self.docker
@@ -362,11 +368,27 @@ impl DockerRuntime {
 
     /// Rootless Podman maps container uid 0 to the service account that owns the socket directory; other engines run as the socket directory's owner, which needs no capability to reach the private socket mount.
     async fn helper_user(&self, spec: &BackupHelperSpec) -> Result<String, BackupHelperError> {
-        if let Some((uid, gid)) = self.rootless_podman_host_owner() {
-            if !spec.staging_read_only {
+        if self.uses_rootless_podman() {
+            let (uid, gid) = self.rootless_podman_host_owner().ok_or_else(|| {
+                BackupHelperError::Invalid(
+                    "the rootless runtime's host owner is unknown".to_string(),
+                )
+            })?;
+            // An owner the caller verified from a descriptor must be that service account: it is
+            // then translated through the runtime's mapping like any other host owner.
+            if spec.owner.is_some_and(|owner| owner != (uid, gid)) {
+                return Err(BackupHelperError::Invalid(
+                    "the staging directory is not owned by the rootless runtime's service account"
+                        .to_string(),
+                ));
+            }
+            if spec.owner.is_none() && !spec.staging_read_only {
                 chown_staging(&spec.staging_dir, HostOwner { uid, gid }).await?;
             }
             return Ok("0:0".to_string());
+        }
+        if let Some((uid, gid)) = spec.owner {
+            return Ok(format!("{uid}:{gid}"));
         }
         let reference = spec
             .socket
@@ -392,17 +414,24 @@ impl DockerRuntime {
             .node_id
             .as_deref()
             .ok_or_else(|| "runtime node id is unavailable".to_string())?;
-        match self.inspect_helper(name).await? {
-            None => return Ok(()),
-            Some(labels) if !is_owned_helper(&labels, node_id) => {
-                return Err(format!(
-                    "container {name} exists but is not a backup helper of this node"
-                ));
-            }
-            Some(_) => {}
+        let Some(container) = self.inspect_helper(name).await? else {
+            return Ok(());
+        };
+        let id = container
+            .id
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| format!("inspect of {name} returned no container ID"))?;
+        let labels = container
+            .config
+            .and_then(|config| config.labels)
+            .unwrap_or_default();
+        if !is_owned_helper(&labels, node_id) {
+            return Err(format!(
+                "container {name} exists but is not a backup helper of this node"
+            ));
         }
         let remove = self.docker.remove_container(
-            name,
+            &id,
             Some(RemoveContainerOptions {
                 v: true,
                 force: true,
@@ -412,7 +441,8 @@ impl DockerRuntime {
         match tokio::time::timeout(REMOVE_TIMEOUT, remove).await {
             Ok(Ok(()))
             | Ok(Err(BollardError::DockerResponseServerError {
-                status_code: 404, ..
+                status_code: 404 | 409,
+                ..
             })) => {}
             Ok(Err(error)) => return Err(format!("force removal failed: {error}")),
             Err(_) => {
@@ -422,23 +452,26 @@ impl DockerRuntime {
                 ));
             }
         }
-        match self.inspect_helper(name).await? {
-            None => Ok(()),
-            Some(_) => Err("the container still exists after force removal".to_string()),
+        // A removal that was already under way (409) or that is still finishing is waited for,
+        // not reported as a container that could not be removed.
+        let settled = Instant::now() + REMOVE_TIMEOUT;
+        loop {
+            if self.inspect_helper(name).await?.is_none() {
+                return Ok(());
+            }
+            if Instant::now() >= settled {
+                return Err("the container still exists after force removal".to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
-    async fn inspect_helper(&self, name: &str) -> Result<Option<HashMap<String, String>>, String> {
+    async fn inspect_helper(&self, name: &str) -> Result<Option<ContainerInspectResponse>, String> {
         let inspect = self
             .docker
             .inspect_container(name, None::<InspectContainerOptions>);
         match tokio::time::timeout(REMOVE_TIMEOUT, inspect).await {
-            Ok(Ok(response)) => Ok(Some(
-                response
-                    .config
-                    .and_then(|config| config.labels)
-                    .unwrap_or_default(),
-            )),
+            Ok(Ok(response)) => Ok(Some(response)),
             Ok(Err(BollardError::DockerResponseServerError {
                 status_code: 404, ..
             })) => Ok(None),
@@ -701,6 +734,7 @@ mod tests {
 
     fn spec(staging: &Path) -> BackupHelperSpec {
         BackupHelperSpec {
+            owner: None,
             name: TAG.to_string(),
             instance_id: "inst_one".to_string(),
             image: "sha256:abc".to_string(),
@@ -716,6 +750,27 @@ mod tests {
             timeout: Duration::from_secs(60),
             max_staging_bytes: 1024,
         }
+    }
+
+    #[tokio::test]
+    async fn a_verified_rootless_stage_owner_maps_to_container_root_without_chown_by_path() {
+        let mut runtime = DockerRuntime::offline_for_tests(&Default::default(), false);
+        runtime.engine = crate::config::DaemonEngine::Podman;
+        runtime.rootless_podman = true;
+        runtime.rootless_podman_owner = Some(HostOwner {
+            uid: 1001,
+            gid: 1100,
+        });
+        let mut spec = spec(Path::new("/no-staging-lookup-required"));
+        spec.owner = Some((1001, 1100));
+        assert_eq!(
+            runtime.helper_user(&spec).await.expect("verified owner"),
+            "0:0"
+        );
+        spec.owner = Some((1002, 1100));
+        assert!(runtime.helper_user(&spec).await.is_err());
+        runtime.rootless_podman_owner = None;
+        assert!(runtime.helper_user(&spec).await.is_err());
     }
 
     #[test]

@@ -33,10 +33,8 @@ use crate::{
 
 pub const MAGIC: [u8; 4] = *b"DBTE";
 
-/// Longest request context in bytes.
 pub const MAX_CONTEXT_LEN: usize = 1024;
 
-/// What the opener asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenRequest {
     pub target: TargetId,
@@ -52,20 +50,18 @@ pub struct Answer {
     pub peer_max: Option<u16>,
 }
 
-/// The responder's answer. The numeric values are part of the protocol.
+/// The numeric values are part of the protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Status {
     /// The stream is connected to the target.
     Ok = 0,
-    /// The responder does not speak the opener's protocol version.
     UnsupportedVersion = 1,
     /// The opener may not reach this target, or the target does not exist. The two are
     /// reported alike so a peer cannot probe for instance names.
     Denied = 2,
     /// The target exists and is allowed but cannot take a connection right now.
     Unavailable = 3,
-    /// The header could not be parsed.
     Malformed = 4,
 }
 

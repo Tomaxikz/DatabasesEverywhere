@@ -101,6 +101,8 @@ pub enum ConfigValidationError {
     },
     #[error("tether.{field} is invalid: {message}")]
     InvalidTether { field: String, message: String },
+    #[error("replicas.{field} is invalid: {message}")]
+    InvalidReplicas { field: String, message: String },
     #[error("{field} must include a non-latest tag or valid sha256 digest: {image}")]
     InvalidImageReference { field: &'static str, image: String },
     #[error(

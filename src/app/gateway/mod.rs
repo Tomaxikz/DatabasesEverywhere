@@ -9,3 +9,6 @@ pub mod supervisor;
 pub(crate) mod tether;
 pub mod tls;
 pub mod tunnel;
+
+#[cfg(test)]
+mod proxy_tests;

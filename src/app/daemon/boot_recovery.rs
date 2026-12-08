@@ -152,6 +152,9 @@ pub(super) async fn finish_runtime_boot(state: AppState) {
             .fail_and_stop("managed instance startup failed");
         return;
     }
+    // Enrolled members are skipped above: their groups resume interrupted operations, start
+    // their primaries and open proxy routes before any gateway accepts a connection.
+    crate::subsystems::replicas::recover_groups(&state).await;
     if let Err(error) = start_shared_runtimes(&state).await {
         tracing::error!(
             %error,

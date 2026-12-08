@@ -12,11 +12,29 @@ use crate::{
 mod auth_hardening;
 mod compatibility;
 mod protected_secrets;
+mod replica_groups;
+#[cfg(test)]
+mod replica_operation_tests;
+mod replica_operations;
+mod replicas;
 
 pub(crate) use compatibility::CompatibilityAttestation;
 pub use protected_secrets::{
     DaemonInstanceLoad, ProtectedSecretField, ProtectedSecretIncident, ProtectedSecretRepair,
 };
+pub(crate) use replica_groups::{
+    GroupOperation, MemberDetail, QueuedRebuild, ReplicaReservation, Roster, StepWrite, Switchover,
+};
+pub(crate) use replica_operations::{
+    Expect, NewOperation, OpKind, OpOutcome, OperationRecord, PENDING_HANDOFF_STEP,
+    PrimaryReservation,
+};
+pub(crate) use replicas::{
+    AuditEvent, MemberRecord, MemberRole, MemberState, NewProxy, ProxyRecord, ReplicaRepository,
+    WorkerSlot,
+};
+#[cfg(test)]
+pub(crate) use replicas::{CommitFault, CommitGate, NewMember};
 
 #[derive(Debug, Clone)]
 pub struct InstanceRepository {
@@ -37,6 +55,10 @@ impl InstanceRepository {
             pool,
             secrets: Some(SecretStore::open_or_create(metadata_root)?),
         })
+    }
+
+    pub(crate) fn secret_store(&self) -> Option<&SecretStore> {
+        self.secrets.as_ref()
     }
 
     pub fn with_secrets(pool: SqlitePool, secrets: SecretStore) -> Self {
@@ -817,6 +839,18 @@ pub enum RepositoryError {
         #[source]
         source: SecretStoreError,
     },
+    #[error("replica proxy {proxy_id} has a stored secret that cannot be read and needs recovery")]
+    ReplicaSecretUnreadable { proxy_id: String },
+    #[error("another operation is already running for replica proxy {proxy_id}")]
+    ReplicaOperationInProgress { proxy_id: String },
+    #[error("the topology of replica proxy {proxy_id} changed while this request was admitted")]
+    ReplicaTopologyChanged { proxy_id: String },
+    #[error("replica operation {op_id} changed underneath this step")]
+    ReplicaOperationStale { op_id: String },
+    #[error("instance {instance_id} changed after it was checked for the replica group")]
+    ReplicaInstanceChanged { instance_id: String },
+    #[error("the outcome of a replica storage commit is unknown: {0}")]
+    ReplicaCommitUncertain(String),
     #[error("encrypted metadata storage is required for protected-secret repair")]
     EncryptedRepositoryRequired,
     #[error("encrypted metadata storage is required for authentication hardening attestations")]
@@ -869,6 +903,14 @@ pub enum RepositoryError {
         durable_instance_id: String,
         embedded_instance_id: String,
     },
+}
+
+impl RepositoryError {
+    /// Whether the write is known not to have happened. A commit that failed or whose task
+    /// stopped may have landed, so nothing may be undone on the assumption that it did not.
+    pub(crate) fn is_definite(&self) -> bool {
+        !matches!(self, Self::ReplicaCommitUncertain(_))
+    }
 }
 
 #[cfg(test)]

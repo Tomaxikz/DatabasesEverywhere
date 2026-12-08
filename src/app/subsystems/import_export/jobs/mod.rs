@@ -79,6 +79,13 @@ pub async fn export_instance(
     ApiOptionalJson(request): ApiOptionalJson<ExportRequest>,
 ) -> ApiResult<ImportExportJobResponse> {
     auth.require_scope(scopes::IMPORT_EXPORT_WRITE)?;
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "exporting it",
+    )
+    .await?;
     let selection = request
         .as_ref()
         .and_then(|request| request.selection.clone())
@@ -456,7 +463,7 @@ pub(super) async fn accepted_job_response(
     ApiResponse::accepted_at(response, location)
 }
 
-pub(super) async fn enqueue_job(
+pub(crate) async fn enqueue_job(
     state: &AppState,
     instance_id: String,
     action: ImportExportAction,
@@ -475,6 +482,16 @@ pub(super) async fn enqueue_job(
                 ApiError::ServiceUnavailable("the daemon is shutting down".to_string())
             }
         })?;
+    // The decisive ownership check: the permit is held, so a group cannot reserve the
+    // instance after this passes, and the job keeps the permit through execution. The
+    // check at the HTTP entry point is only a fast refusal.
+    crate::subsystems::replicas::guards::ensure_not_member(
+        state,
+        &instance_id,
+        "job-admission",
+        "running an import or export",
+    )
+    .await?;
     let now = crate::server::jobs::import_export::now_rfc3339();
     let job = ImportExportJob {
         job_id: uuid::Uuid::new_v4().to_string(),

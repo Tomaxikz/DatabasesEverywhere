@@ -1,5 +1,3 @@
-//! The pending inbound stream that precedes a [`Stream`](super::Stream).
-
 use std::io;
 
 use tokio::time::Instant;
@@ -43,7 +41,6 @@ impl Incoming {
         }
     }
 
-    /// Whether the answer's deadline has already passed.
     pub(super) fn expired(&self) -> bool {
         Instant::now() >= self.deadline
     }

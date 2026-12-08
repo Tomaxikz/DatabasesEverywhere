@@ -8,11 +8,14 @@ use crate::{
 /// Recover only absent tenant secrets, before storage migration or image repair.
 /// The owned container and persisted verifier must agree; never guess/reset keys.
 pub(super) async fn recover(state: &AppState) -> anyhow::Result<()> {
-    for mut metadata in state.instances.list().await {
+    for mut metadata in state.instances.list_unowned().await {
         if !needs_credential_recovery(&metadata) {
             continue;
         }
         let _operation = state.instance_locks.lock(&metadata.instance_id).await;
+        if state.instances.is_lifecycle_owned(&metadata.instance_id) {
+            continue;
+        }
         let candidate = match container_credential_candidate(state, &metadata).await {
             Ok(Some(candidate)) => candidate,
             Ok(None) => continue,

@@ -208,6 +208,7 @@ async fn load_inventory(
     let tools = tools(ctx.metadata.protocol)?;
     let socket = container_backend_socket_path(ctx.metadata.protocol);
     let spec = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{INVENTORY_HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,
@@ -246,6 +247,7 @@ async fn capture_snapshot(
     let socket = container_backend_socket_path(ctx.metadata.protocol);
     let output = format!("{BACKUP_HELPER_STAGING}/{AOF_DIRECTORY}/{BASE_FILE}");
     let spec = BackupHelperSpec {
+        owner: None,
         name: ctx.job.resource_tag(),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,
@@ -319,6 +321,7 @@ async fn verify_snapshot(
     let tools = tools(ctx.metadata.protocol)?;
     let file = format!("{BACKUP_HELPER_STAGING}/{AOF_DIRECTORY}/{BASE_FILE}");
     let spec = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{VERIFY_HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,

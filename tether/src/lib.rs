@@ -23,5 +23,4 @@ pub use identity::Identity;
 /// Highest version of the node-to-node protocol this build speaks and the one it opens
 /// streams with. Raise it on any incompatible change.
 pub const PROTOCOL_VERSION: u16 = 1;
-/// Oldest version this build still answers.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;

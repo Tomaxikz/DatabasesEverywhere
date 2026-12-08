@@ -31,4 +31,6 @@ pub(crate) use storage::{prepare_backup_download, purge_instance_backups, requir
 pub use types::{BackupContentsResponse, BackupInfo, BackupStatusResponse};
 
 #[cfg(test)]
+mod replica_tests;
+#[cfg(test)]
 mod tests;

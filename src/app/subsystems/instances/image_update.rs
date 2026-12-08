@@ -39,6 +39,13 @@ pub async fn update_instance_image(
         .await
         .ok_or(ApiError::NotFound)?;
     deployment::ensure_no_active_migration(&state, &instance_id).await?;
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "changing its image",
+    )
+    .await?;
     if metadata.deployment_mode == crate::server::placement::DeploymentMode::Shared {
         return Err(ApiError::Conflict(
             "shared tenant images are managed by pool placement; migrate the tenant to a compatible pool instead of recreating its runtime"

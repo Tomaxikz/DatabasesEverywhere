@@ -116,7 +116,6 @@ async fn shutting_down_the_write_side_keeps_the_read_side_open() {
 
     opened.write_all(b"request").await.expect("write");
     opened.shutdown().await.expect("shutdown");
-    // Shutting down again is not an error.
     opened.shutdown().await.expect("second shutdown");
 
     let mut request = Vec::new();
@@ -162,7 +161,6 @@ async fn shutting_down_a_stream_the_peer_already_reset_reports_it_once() {
     // quinn treats a stopped stream as harmless at finish, so this must not be an error
     // for a stream that is merely stopped...
     opened.shutdown().await.expect("first shutdown");
-    // ...and a repeat is always fine.
     opened.shutdown().await.expect("second shutdown");
 }
 

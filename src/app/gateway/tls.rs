@@ -87,3 +87,56 @@ fn load_key(path: &str) -> Result<PrivateKeyDer<'static>, GatewayTlsError> {
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{CertificateParams, KeyPair, SignatureAlgorithm};
+    use rustls::{ClientConfig, NamedGroup, RootCertStore, crypto::aws_lc_rs};
+
+    async fn handshake(
+        signing_algorithm: &'static SignatureAlgorithm,
+        client_provider: rustls::crypto::CryptoProvider,
+    ) -> anyhow::Result<NamedGroup> {
+        let dir = tempfile::tempdir()?;
+        let key = KeyPair::generate_for(signing_algorithm)?;
+        let cert = CertificateParams::new(vec!["localhost".to_owned()])?.self_signed(&key)?;
+        let cert_path = dir.path().join("cert.pem");
+        let key_path = dir.path().join("key.pem");
+        std::fs::write(&cert_path, cert.pem())?;
+        std::fs::write(&key_path, key.serialize_pem())?;
+        let server = acceptor(&cert_path.to_string_lossy(), &key_path.to_string_lossy())?;
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.der().clone())?;
+        let client = ClientConfig::builder_with_provider(Arc::new(client_provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let client = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (_, connection) =
+            tokio::try_join!(server.accept(a), client.connect("localhost".try_into()?, b))?;
+        Ok(connection
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .expect("full handshake negotiated a key exchange")
+            .name())
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_certificate_negotiates_hybrid_key_exchange() -> anyhow::Result<()> {
+        let group = handshake(&rcgen::PKCS_ML_DSA_65, aws_lc_rs::default_provider()).await?;
+        assert_eq!(group, NamedGroup::X25519MLKEM768);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rsa_certificate_still_works_with_classical_key_exchange() -> anyhow::Result<()> {
+        let mut client = aws_lc_rs::default_provider();
+        client.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+        let group = handshake(&rcgen::PKCS_RSA_SHA256, client).await?;
+        assert_eq!(group, NamedGroup::X25519);
+        Ok(())
+    }
+}

@@ -16,7 +16,6 @@ pub const MAX_ACCEPT_BACKLOG_LIMIT: usize = 65_536;
 pub const MAX_CONNECTIONS_LIMIT: usize = 65_536;
 /// Smallest `stream_receive_window`: the stream header and status must fit comfortably.
 pub const MIN_STREAM_WINDOW: u32 = 16 * 1024;
-/// Largest receive window of a stream or connection.
 pub const MAX_WINDOW: u32 = 1 << 30;
 /// Longest accepted value of any duration setting: one day. Longer ones are not practical
 /// and would overflow the absolute deadlines built from them.
@@ -70,8 +69,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// A configuration with conservative defaults for everything but the two required
-    /// values.
     pub fn new(bind: SocketAddr, identity: Identity) -> Self {
         Self {
             bind,
@@ -133,7 +130,6 @@ pub(super) fn validate(config: &Config) -> Result<(), BindError> {
     if config.idle_timeout < Duration::from_millis(1) {
         return Err(BindError::Config("idle_timeout must be at least 1 ms"));
     }
-    // QUIC encodes the idle timeout in whole milliseconds, so compare against that.
     let encoded_idle =
         Duration::from_millis(u64::try_from(config.idle_timeout.as_millis()).unwrap_or(u64::MAX));
     if config.keep_alive >= encoded_idle {
@@ -172,7 +168,6 @@ pub(super) fn validate(config: &Config) -> Result<(), BindError> {
 /// Which way a connection is used. They differ only in the streams the peer may open.
 #[derive(Clone, Copy)]
 pub(super) enum Role {
-    /// Accepts connections; peers open streams on them.
     Listening,
     /// Dials connections; only this side opens streams on them, so the peer gets none.
     Dialing,

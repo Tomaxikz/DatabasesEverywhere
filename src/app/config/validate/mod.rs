@@ -10,6 +10,7 @@ mod disk;
 mod error;
 mod images;
 mod network;
+mod replicas;
 mod secrets;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ use network::{
     validate_absolute_path, validate_api_tls, validate_clickhouse, validate_listener,
     validate_security,
 };
+use replicas::validate_replicas;
 use secrets::{validate_api_token, validate_jwt_signing_key};
 use tether::validate_tether;
 
@@ -66,6 +68,7 @@ pub fn validate_config(config: &Config) -> Result<(), ConfigValidationError> {
     validate_listener("qdrant", &config.qdrant, &config.tls)?;
     validate_security(&config.security)?;
     validate_tether(&config.tether)?;
+    validate_replicas(config)?;
     validate_allocation(&config.allocation)?;
     validate_disk(&config.disk)?;
     if config.artifacts.retention_keep_latest == 0 {

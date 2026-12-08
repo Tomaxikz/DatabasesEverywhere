@@ -82,6 +82,13 @@ pub async fn retry_job(
             "only failed jobs can be retried".to_string(),
         ));
     }
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "retrying an import or export",
+    )
+    .await?;
     tracing::info!(
         event = "audit recovery_job_retry",
         original_job_id = %job.job_id,
@@ -124,6 +131,13 @@ pub async fn restore_artifact(
         artifact_id = %request.artifact_id,
         reason = authorization.reason(),
     );
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "restoring into it",
+    )
+    .await?;
     let metadata = state
         .instances
         .get(&instance_id)

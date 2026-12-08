@@ -1,5 +1,3 @@
-//! Accepting peers: admission, handshake, identity, and the per-stream header check.
-
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};

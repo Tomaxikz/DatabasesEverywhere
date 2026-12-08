@@ -43,6 +43,7 @@ pub async fn update_instance_limits(
     if request.disk_mib == 0 || request.disk_mib > u64::MAX / (1024 * 1024) {
         return Err(ApiError::BadRequest("disk_mib must be positive".into()));
     }
+    let actor = auth.token_name().to_string();
     let mutation = state
         .daemon_shutdown
         .try_admit_background_mutation()
@@ -58,7 +59,7 @@ pub async fn update_instance_limits(
     spawn_owned_mutation_task(async move {
         let _mutation = mutation;
         let _operation = operation;
-        let result = resize_instance(&state, &instance_id, request, creation).await;
+        let result = resize_instance(&state, &instance_id, request, creation, &actor).await;
         if let Err(error) = &result {
             tracing::warn!(event = "audit instance_limits_update_failed", %instance_id, %error,
                 "instance limit update failed");
@@ -74,6 +75,7 @@ pub(super) async fn resize_instance(
     instance_id: &str,
     request: LimitsRequest,
     creation: tokio::sync::OwnedMutexGuard<()>,
+    actor: &str,
 ) -> ApiResult<InstanceMetadata> {
     let mut metadata = state
         .instances
@@ -81,6 +83,16 @@ pub(super) async fn resize_instance(
         .await
         .ok_or(ApiError::NotFound)?;
     deployment::ensure_no_active_migration(state, instance_id).await?;
+    // Decided under the node-wide creation lock, recorded after it is released: a slow
+    // audit write must not stall unrelated creations.
+    if let Some(refusal) = crate::subsystems::replicas::guards::member_refusal(
+        state,
+        instance_id,
+        "changing its limits",
+    )? {
+        drop(creation);
+        return Err(refusal.into_error(state, actor).await);
+    }
     if metadata.deployment_mode == crate::server::placement::DeploymentMode::Dedicated {
         validate_limits(&request)?;
         validate_protocol_limits(metadata.protocol, &request)?;

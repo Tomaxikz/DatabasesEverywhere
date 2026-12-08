@@ -221,7 +221,14 @@ pub async fn run_instance_backup(
     ApiQuery(query): ApiQuery<RunBackupQuery>,
 ) -> ApiResult<BackupInfo> {
     auth.require_scope(scopes::BACKUPS_WRITE)?;
-    match backup_instance(&state, &instance_id, query.mode).await? {
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "taking a new backup",
+    )
+    .await?;
+    match backup_instance(&state, &instance_id, query.mode, auth.token_name()).await? {
         BackupAttempt::Completed(backup) => Ok(ApiResponse::ok(backup)),
         BackupAttempt::Skipped(issue) => Err(ApiError::BadRequest(issue.reason.message)),
     }
@@ -233,14 +240,19 @@ pub async fn run_instance_backup(
     tag = "admin",
     summary = "Run backups for all eligible instances.",
     extensions(("x-required-scope" = json!(scopes::BACKUPS_ADMIN))),
-    responses((status = 200, description = "Completed backups and skipped instances.", body = RunBackupResponse))
+    responses(
+        (status = 200, description = "Completed backups and skipped instances. Replica group members are skipped with code detach_required.", body = RunBackupResponse),
+        (status = 503, description = "Replica ownership is unavailable, so no instance can be safely backed up; nothing was done."),
+    )
 )]
 pub async fn run_all_backups(
     State(state): State<AppState>,
     auth: ApiRequestContext,
 ) -> ApiResult<RunBackupResponse> {
     auth.require_scope(scopes::BACKUPS_ADMIN)?;
-    Ok(ApiResponse::ok(backup_all_instances(&state).await))
+    Ok(ApiResponse::ok(
+        backup_all_instances(&state, auth.token_name()).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -300,6 +312,14 @@ pub async fn restore_instance_backup(
     auth.require_scope(scopes::RECOVERY_ADMIN)?;
     let authorization = DestructiveActionPolicy::authorize("backup restore", &confirmation)?;
     let admission = admit_backup(&state, &instance_id)?;
+    // Admission excludes a group from reserving the instance while this check runs.
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "restoring a backup",
+    )
+    .await?;
     let state = state.clone();
     let reason = authorization.reason().to_string();
     tokio::spawn(

@@ -576,7 +576,7 @@ pub(super) fn image_quarantine_summary(result: &Result<(), ApiError>) -> String 
     }
 }
 
-pub(super) async fn image_update_spec(
+pub(crate) async fn image_update_spec(
     metadata: &InstanceMetadata,
     paths: &InstancePaths,
     container_data_path: std::path::PathBuf,

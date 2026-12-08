@@ -98,6 +98,11 @@ impl FromRequestParts<AppState> for WebSocketRequestContext {
 }
 
 impl ApiRequestContext {
+    /// Name of the configured token that authenticated the request, for audit records.
+    pub(crate) fn token_name(&self) -> &str {
+        &self.actor.name
+    }
+
     pub fn require_scope(&self, required_scope: &str) -> Result<(), ApiError> {
         if self.actor.has_scope(required_scope) {
             Ok(())

@@ -51,6 +51,11 @@ impl<T> ApiResponse<T> {
 impl<T: Serialize> IntoResponse for ApiResponse<T> {
     fn into_response(self) -> Response {
         let mut response = (self.status, Json(self.body)).into_response();
+        // Management responses can carry bearer tokens and signed download URLs.
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
         if let Some(location) = self.location {
             let value = HeaderValue::from_str(&location)
                 .expect("API-generated Location must be a valid header value");
@@ -92,6 +97,14 @@ pub enum ApiError {
     Runtime(String),
     #[error("{message}")]
     RequestRejected { status: StatusCode, message: String },
+    /// A refusal with its own stable wire code, for clients that branch on the reason.
+    /// The message is written for clients; never put internal detail in it.
+    #[error("{message}")]
+    Coded {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+    },
 }
 
 /// Runs blocking work off the async runtime. A join failure and a work
@@ -145,6 +158,18 @@ impl ApiError {
         move |error| Self::Runtime(format!("{context}: {error}"))
     }
 
+    pub(crate) fn coded(
+        status: StatusCode,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::Coded {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
     pub(crate) fn bad_request(error: impl std::fmt::Display) -> Self {
         Self::BadRequest(error.to_string())
     }
@@ -167,7 +192,7 @@ impl ApiError {
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             Self::Runtime(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::RequestRejected { status, .. } => *status,
+            Self::RequestRejected { status, .. } | Self::Coded { status, .. } => *status,
         }
     }
 
@@ -186,6 +211,7 @@ impl ApiError {
             Self::ServiceUnavailable(_) => "service_unavailable",
             Self::NotImplemented(_) => "not_implemented",
             Self::Runtime(_) => "internal_error",
+            Self::Coded { code, .. } => code,
             Self::RequestRejected { status, .. } => match *status {
                 status if status.is_server_error() => "internal_error",
                 StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
@@ -386,6 +412,28 @@ mod tests {
             assert!(!body.to_string().contains("hunter2"));
             assert!(!body.to_string().contains("/var/lib/private"));
         }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coded_errors_keep_their_status_code_and_message() -> anyhow::Result<()> {
+        let response = ApiError::coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "replica_not_ready",
+            "not available yet",
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 16 * 1024).await?;
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(body["code"], "replica_not_ready");
+        assert_eq!(body["error"], "not available yet");
+
+        let response =
+            ApiError::coded(StatusCode::FORBIDDEN, "replicas_disabled", "off").into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(ERROR_ID_HEADER).is_none());
 
         Ok(())
     }

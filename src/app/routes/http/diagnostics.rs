@@ -55,6 +55,7 @@ impl PublicDiagnostic {
             ApiError::RequestRejected { status, message } if !status.is_server_error() => {
                 Self::public("request_rejected", message)
             }
+            ApiError::Coded { code, message, .. } => Self::public(*code, message),
             ApiError::Runtime(_) | ApiError::RequestRejected { .. } => {
                 Self::internal(context, error)
             }

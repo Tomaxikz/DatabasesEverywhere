@@ -34,8 +34,8 @@ async fn exchange(stream: Stream, outgoing: Vec<u8>) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bytes_flow_both_ways_intact() {
-    let authority = authority();
+async fn bytes_flow_both_ways_intact_with_ml_dsa_node_certificates() {
+    let authority = authority_with(&rcgen::PKCS_ML_DSA_65);
     let (kit_a, kit_b) = (authority.kit("a"), authority.kit("b"));
     let (a, b) = (start(&kit_a), start(&kit_b));
     let (mut accepted, _task) = acceptor(&b);
@@ -149,7 +149,6 @@ async fn a_slow_reader_stalls_the_writer_instead_of_growing_memory() {
         );
     }
 
-    // Reading resumes the flow and everything arrives intact.
     let mut received = Vec::new();
     within(theirs.read_to_end(&mut received))
         .await

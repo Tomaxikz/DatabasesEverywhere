@@ -84,7 +84,6 @@ impl Island {
         ))
     }
 
-    /// Runs `future` on the island and returns what it produced.
     pub async fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
@@ -117,7 +116,6 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(aws_lc_rs::default_provider())
 }
 
-/// A raw quinn client connected to a tether endpoint.
 pub struct Raw {
     pub connection: quinn::Connection,
     _endpoint: quinn::Endpoint,
@@ -219,7 +217,6 @@ impl ServerCertVerifier for GatedVerifier {
     }
 }
 
-/// A client whose handshake is frozen by a gate.
 pub struct Stalled {
     island: Island,
     handle: JoinHandle<Result<Raw, quinn::ConnectionError>>,

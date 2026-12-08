@@ -149,6 +149,7 @@ async fn capture_dump(
     let inventory = mysql_inventory::inventory(ctx, staging, registrar).await?;
     refuse_overlapping_staging(ctx.paths, staging)?;
     let spec = BackupHelperSpec {
+        owner: None,
         name: ctx.job.resource_tag(),
         instance_id: ctx.metadata.instance_id.clone(),
         image: ctx.runtime_image().await?,

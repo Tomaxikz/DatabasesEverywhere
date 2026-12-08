@@ -65,6 +65,13 @@ pub async fn start_deployment_migration(
         .import_export_jobs
         .try_admit_exclusive(&instance_id)
         .map_err(|error| migration_admission_error(&instance_id, error))?;
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "migrating it",
+    )
+    .await?;
     let creation = state.instance_locks.lock_creation().await;
     let operation = state.instance_locks.lock(&instance_id).await;
     let mut metadata = state
@@ -326,7 +333,7 @@ fn migration_source_is_live(
         && !route_fenced
 }
 
-pub(super) async fn ensure_no_active_migration(
+pub(crate) async fn ensure_no_active_migration(
     state: &AppState,
     instance_id: &str,
 ) -> Result<(), ApiError> {

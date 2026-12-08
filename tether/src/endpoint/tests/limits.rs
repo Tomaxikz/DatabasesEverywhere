@@ -165,7 +165,6 @@ async fn a_full_backlog_is_answered_unavailable_instead_of_hanging() {
     let authority = authority();
     let (kit_a, kit_b) = (authority.kit("a"), authority.kit("b"));
     let a = start(&kit_a);
-    // Nobody calls `accept` on b.
     let b = start_with(&kit_b, Arc::new(AllowAll), |c| c.accept_backlog = 1);
 
     // One stream fills the queue and keeps waiting for its answer.
@@ -188,7 +187,6 @@ async fn a_full_backlog_is_answered_unavailable_instead_of_hanging() {
     }
     assert!(!first.is_finished(), "the queued stream is still waiting");
 
-    // Taking it from the queue answers it.
     let incoming = within(b.accept()).await.expect("queued stream");
     let _theirs = incoming.accept().await.expect("accept");
     within(first).await.expect("task").expect("first opens");
@@ -256,7 +254,6 @@ async fn a_node_may_not_hold_more_connections_than_the_per_peer_limit() {
     eventually("the other node to count", || b.live_inbound() == 2).await;
     assert!(other.connection.close_reason().is_none());
 
-    // Closing a's connection frees its slot.
     first.connection.close(0u8.into(), b"done");
     eventually("the slot to be freed", || b.live_inbound() == 1).await;
     let third = raw_to(address, &kit_a).await;

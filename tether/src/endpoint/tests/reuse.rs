@@ -68,7 +68,6 @@ async fn concurrent_opens_without_a_connection_share_one_dial() {
     assert_eq!(a.dials_started(), 1, "opens dialed separately");
     assert_eq!(a.outbound_connections(), 1);
 
-    // And against a real node, the shared connection carries all of them.
     let real = Peer {
         id: node("b"),
         address: b.local_addr().expect("address"),

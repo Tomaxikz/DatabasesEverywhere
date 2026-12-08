@@ -139,6 +139,19 @@ pub(crate) async fn run_daemon(config_path: PathBuf) -> anyhow::Result<()> {
     tracing::info!(path = %metadata_root, "sqlite metadata storage ready");
     let repository = InstanceRepository::encrypted(pool.clone(), Path::new(&metadata_root))
         .context("failed to initialize encrypted metadata secret storage")?;
+    // Loaded before any instance is published, from the secret store the metadata
+    // repository already opened, and startup stops if it cannot be: an empty index would
+    // leave replica members unprotected.
+    let replicas = crate::storage::repositories::ReplicaRepository::load(
+        pool.clone(),
+        repository
+            .secret_store()
+            .cloned()
+            .context("encrypted metadata storage is required for replica groups")?,
+        store.ownership(),
+    )
+    .await
+    .context("failed to load replica group ownership")?;
     let placements = crate::server::placement::PlacementRepository::encrypted(
         pool.clone(),
         Path::new(&metadata_root),
@@ -318,6 +331,18 @@ pub(crate) async fn run_daemon(config_path: PathBuf) -> anyhow::Result<()> {
         docker: docker.clone(),
         import_export_jobs: import_export_jobs.clone(),
         backup_jobs: crate::storage::backup_jobs::BackupJobRepository::new(pool.clone()),
+        replicas,
+        replica_engine: crate::subsystems::replicas::engine::EngineHandle::new(
+            crate::databases::postgres::replicas::DockerPrimaryEngine::with_host(
+                docker.clone(),
+                config.paths.clone(),
+                std::sync::Arc::new(crate::subsystems::replicas::roots::StoreRoots::new(
+                    store.clone(),
+                    config.clone(),
+                    docker.clone(),
+                )),
+            ),
+        ),
         import_uploads: import_uploads.clone(),
         api_rate_limiter: crate::routes::http::limits::ApiRateLimiter::with_limits(
             config.security.api_rate_limit_per_minute,
@@ -337,6 +362,18 @@ pub(crate) async fn run_daemon(config_path: PathBuf) -> anyhow::Result<()> {
         instance_runtime_cache: crate::subsystems::instances::InstanceRuntimeInfoCache::default(),
         daemon_shutdown: crate::state::DaemonShutdown::default(),
     });
+    // Before anything that can start, upgrade, harden or republish an instance.
+    let replica_admission = crate::subsystems::replicas::recovery::admit_at_boot(&state)
+        .await
+        .context("failed to admit replica group members at boot")?;
+    if replica_admission.members > 0 {
+        tracing::info!(
+            members = replica_admission.members,
+            "replica group members are fenced and owned by their groups"
+        );
+    }
+    // Retries any stop that failed at admission, without holding boot back.
+    crate::subsystems::replicas::recovery::spawn_containment(&state);
     disable_runtime_restarts(&state).await?;
     super::legacy_credentials::recover(&state).await?;
     // Interrupted migration recovery may start its authoritative source or

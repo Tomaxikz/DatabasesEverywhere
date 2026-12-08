@@ -1,5 +1,6 @@
-use std::path::PathBuf;
+use std::{fs::File, path::PathBuf};
 
+use anyhow::Context as _;
 use clap::{
     ArgAction, ColorChoice, Parser, Subcommand,
     builder::styling::{AnsiColor, Styles},
@@ -101,6 +102,8 @@ pub struct Cli {
 enum Command {
     /// Run the daemon in the foreground (the default).
     Daemon,
+    /// Print the version, source commit (when embedded), and executable SHA-256 as JSON.
+    BuildInfo,
     /// Validate the configuration and host support, then summarise it.
     CheckConfig {
         /// Print the summary as JSON.
@@ -235,6 +238,18 @@ impl Command {
                 .await
             }
             Command::Daemon => DaemonCommand.execute(config_path).await,
+            Command::BuildInfo => {
+                // procfs refers to this executable even if its install path has been replaced.
+                let executable =
+                    File::open("/proc/self/exe").context("opening running executable")?;
+                let sha256 = crate::utils::hash::sha256_reader(executable)
+                    .context("hashing running executable")?;
+                term::json(&serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "build_commit": crate::utils::constants::BUILD_COMMIT,
+                    "sha256": sha256,
+                }))
+            }
             Command::CheckConfig { json } => CheckConfigCommand { json }.execute(config_path).await,
             Command::DiskTest {
                 quota_mib,

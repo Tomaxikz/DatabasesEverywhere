@@ -84,6 +84,13 @@ use crate::subsystems::system::API_VERSION;
         crate::subsystems::import_export::recovery::failed_jobs,
         crate::subsystems::import_export::recovery::retry_job,
         crate::subsystems::import_export::recovery::restore_artifact,
+        crate::subsystems::replicas::handlers::create_proxy,
+        crate::subsystems::replicas::handlers::delete_proxy,
+        crate::subsystems::replicas::handlers::set_proxy_password,
+        crate::subsystems::replicas::member_handlers::list_members,
+        crate::subsystems::replicas::member_handlers::add_member,
+        crate::subsystems::replicas::member_handlers::delete_member,
+        crate::subsystems::replicas::member_handlers::set_primary,
         crate::subsystems::monitoring::tokens::issue_ws_token,
         crate::subsystems::instances::images::pull_image,
         crate::subsystems::monitoring::websocket::monitoring::monitoring,
@@ -113,6 +120,7 @@ use crate::subsystems::system::API_VERSION;
         (name = "pools", description = "Shared engine pools."),
         (name = "monitoring", description = "Resources, activity and live streams."),
         (name = "admin", description = "Node-wide administration."),
+        (name = "replicas", description = "Replica proxies: one login over a primary and its standbys."),
     )
 )]
 pub struct ApiDoc;

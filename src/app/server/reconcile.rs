@@ -67,9 +67,14 @@ pub async fn reconcile_all(
     docker: &DockerRuntime,
 ) -> Result<ReconcileSummary, anyhow::Error> {
     // Shared tenants own no containers; passing a tenant id to Docker could touch an unrelated container with a colliding legacy name.
-    let instances = manager.store().list().await.into_iter().filter(|metadata| {
-        metadata.deployment_mode == crate::server::placement::DeploymentMode::Dedicated
-    });
+    let instances = manager
+        .store()
+        .list_unowned()
+        .await
+        .into_iter()
+        .filter(|metadata| {
+            metadata.deployment_mode == crate::server::placement::DeploymentMode::Dedicated
+        });
     let outcomes = futures::stream::iter(instances)
         .map(|metadata| async move {
             let previous = metadata.status;

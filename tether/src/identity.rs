@@ -49,7 +49,6 @@ pub enum IdentityError {
     Verifier(String),
 }
 
-/// This node's certificate chain, private key and the cluster authority it trusts.
 pub struct Identity {
     node_id: NodeId,
     chain: Vec<CertificateDer<'static>>,

@@ -28,6 +28,39 @@ const DEFAULT_LOG_HISTORY_TAIL_LINES: usize = 200;
 const DEFAULT_FOLLOW_TAIL_LINES: usize = 100;
 const MAX_LOG_TAIL_LINES: usize = 2_000;
 
+/// The immutable image, project label and requested bind configuration from one inspection.
+pub(crate) struct ContainerRecreationState {
+    pub(crate) image_id: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) bind_matches: bool,
+}
+
+impl ContainerRecreationState {
+    pub(crate) fn matches(&self, image_id: &str, project_id: Option<&str>) -> bool {
+        self.bind_matches && self.image_id == image_id && self.project_id.as_deref() == project_id
+    }
+}
+
+fn readonly_bind_matches(
+    mounts: &[bollard::models::MountPoint],
+    target: &str,
+    expected_source: Option<&std::path::Path>,
+) -> bool {
+    let mut at_target = mounts
+        .iter()
+        .filter(|mount| mount.destination.as_deref() == Some(target));
+    let Some(mount) = at_target.next() else {
+        return expected_source.is_none();
+    };
+    expected_source.is_some_and(|source| {
+        at_target.next().is_none()
+            && mount.typ.as_deref() == Some("bind")
+            && mount.rw == Some(false)
+            && mount.source.as_deref().map(std::path::Path::new)
+                == Some(super::host_paths::to_host(source).as_path())
+    })
+}
+
 impl DockerRuntime {
     pub(crate) async fn log_policy_is_current(
         &self,
@@ -525,6 +558,75 @@ impl DockerRuntime {
             })
     }
 
+    /// Inspect live execs separately from database backends so an unfinished shell cannot
+    /// change files after its database work has settled.
+    pub(crate) async fn has_tagged_shell(
+        &self,
+        protocol: Protocol,
+        instance_id: &str,
+        tag_prefix: &str,
+    ) -> Result<bool, DockerError> {
+        let response = self
+            .inspect_managed_container(protocol, instance_id)
+            .await?;
+        for id in response.exec_ids.unwrap_or_default() {
+            let process = match self.docker.inspect_exec(&id).await {
+                Ok(exec) => exec
+                    .process_config
+                    .ok_or(DockerError::ExecExitStatusUnavailable)?,
+                Err(BollardError::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let tagged = process.arguments.as_deref().is_some_and(|args| {
+                matches!(args, [flag, script] if flag == "-c" && script.starts_with(tag_prefix))
+            });
+            if tagged {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Reads the ownership-verified container once so the image, project and bind belong to
+    /// the same runtime generation. Absence can only be reported for a missing container.
+    pub(crate) async fn container_recreation_state(
+        &self,
+        protocol: Protocol,
+        instance_id: &str,
+        target: &str,
+        expected_source: Option<&std::path::Path>,
+    ) -> Result<Option<ContainerRecreationState>, DockerError> {
+        let Some(response) = self
+            .inspect_verified_container(protocol, instance_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let image_id = trimmed_non_empty(response.image).ok_or_else(|| {
+            DockerError::ManagedContainerImageIdUnavailable {
+                container: instance_id.to_string(),
+            }
+        })?;
+        let project_id = trimmed_non_empty(
+            response
+                .config
+                .and_then(|config| config.labels)
+                .and_then(|labels| labels.get(PROJECT_LABEL).cloned()),
+        );
+        let bind_matches = readonly_bind_matches(
+            response.mounts.as_deref().unwrap_or_default(),
+            target,
+            expected_source,
+        );
+        Ok(Some(ContainerRecreationState {
+            image_id,
+            project_id,
+            bind_matches,
+        }))
+    }
+
     pub async fn container_project_id(
         &self,
         protocol: Protocol,
@@ -950,3 +1052,40 @@ mod logging_tests;
 
 #[cfg(test)]
 mod environment_tests;
+
+#[cfg(test)]
+mod recreation_tests {
+    use super::*;
+    use bollard::models::MountPoint;
+    use std::path::Path;
+
+    #[test]
+    fn a_relay_requires_the_exact_readonly_bind() {
+        let target = "/run/dbev-upstream";
+        let wanted = Some(Path::new("/srv/dbev/member"));
+        let bind = MountPoint {
+            typ: Some("bind".to_string()),
+            source: Some("/srv/dbev/member".to_string()),
+            destination: Some(target.to_string()),
+            rw: Some(false),
+            ..Default::default()
+        };
+        let matches = |mount: MountPoint| readonly_bind_matches(&[mount], target, wanted);
+        assert!(matches(bind.clone()));
+        assert!(!matches(MountPoint {
+            rw: Some(true),
+            ..bind.clone()
+        }));
+        assert!(!matches(MountPoint {
+            typ: Some("volume".to_string()),
+            ..bind.clone()
+        }));
+        assert!(!matches(MountPoint {
+            source: Some("/other".to_string()),
+            ..bind.clone()
+        }));
+        assert!(!readonly_bind_matches(&[bind], target, None));
+        assert!(!readonly_bind_matches(&[], target, wanted));
+        assert!(readonly_bind_matches(&[], target, None));
+    }
+}

@@ -29,11 +29,36 @@ pub struct DeploymentCapability {
     pub server_private_pools: bool,
 }
 
+/// Whether this node is linked to other nodes. The panel confirms a link from this object
+/// together with the applied forwards.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TetherReport {
+    pub enabled: bool,
+    /// This node's id while tether is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub node: Option<String>,
+}
+
+impl TetherReport {
+    pub(crate) fn from_config(config: &crate::config::Config) -> Self {
+        let tether = &config.tether;
+        Self {
+            enabled: tether.enabled,
+            node: tether.enabled.then(|| tether.node.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SystemResponse {
     #[schema(schema_with = crate::routes::openapi::literals::databases_everywhere)]
     pub service: &'static str,
     pub version: &'static str,
+    /// Git commit embedded by the release build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub build_commit: Option<&'static str>,
     #[schema(example = "0.17.0")]
     pub api_version: &'static str,
     #[schema(schema_with = crate::routes::openapi::literals::ready)]
@@ -73,6 +98,10 @@ pub struct SystemResponse {
     pub clickhouse_http_bind: String,
     pub clickhouse_http_port: u16,
     pub qdrant_enabled: bool,
+    /// True when this node can create and run replica proxies: the feature is enabled and
+    /// there is an endpoint to advertise. False while it is off in the config.
+    pub replica_proxies: bool,
+    pub tether: TetherReport,
     pub deployment_capabilities: Vec<DeploymentCapability>,
     pub gateways: crate::gateway::supervisor::GatewayReadinessSnapshot,
 }
@@ -96,6 +125,7 @@ pub async fn system(
     Ok(ApiResponse::ok(SystemResponse {
         service: "databases-everywhere",
         version: env!("CARGO_PKG_VERSION"),
+        build_commit: crate::utils::constants::BUILD_COMMIT,
         api_version: API_VERSION,
         api_readiness: "ready",
         uuid: state.config.uuid.clone(),
@@ -128,6 +158,8 @@ pub async fn system(
         clickhouse_http_bind: state.config.clickhouse.http_bind.clone(),
         clickhouse_http_port: clickhouse_http_port(&state.config.clickhouse.http_bind),
         qdrant_enabled: state.config.protocol_enabled(Protocol::Qdrant),
+        replica_proxies: crate::subsystems::replicas::proxies_ready(&state.config),
+        tether: TetherReport::from_config(&state.config),
         deployment_capabilities: deployment_capabilities(&state.config),
         gateways: state.gateway_supervisor.snapshot(),
     }))
@@ -361,6 +393,8 @@ mod tests {
             "prevent_cpu_overallocation",
             "prevent_memory_overallocation",
             "prevent_disk_overallocation",
+            "replica_proxies",
+            "tether",
         ] {
             assert!(system["properties"][field].is_mapping(), "missing {field}");
         }
@@ -371,6 +405,8 @@ mod tests {
             "prevent_cpu_overallocation",
             "prevent_memory_overallocation",
             "prevent_disk_overallocation",
+            "replica_proxies",
+            "tether",
         ] {
             assert!(
                 required.contains(&field),

@@ -486,7 +486,7 @@ pub async fn harden_on_boot(
     docker: &DockerRuntime,
     instance_locks: &InstanceLocks,
 ) -> PostgresHardeningSummary {
-    let instances = manager.store().list().await;
+    let instances = manager.store().list_unowned().await;
     let outcomes = futures::stream::iter(instances.into_iter().filter(|metadata| {
         metadata.protocol == Protocol::Postgres
             && metadata.deployment_mode == crate::server::placement::DeploymentMode::Dedicated
@@ -506,6 +506,9 @@ async fn harden_postgres(
 ) -> PostgresHardeningSummary {
     let mut summary = PostgresHardeningSummary::default();
     let _operation = instance_locks.lock(&snapshot.instance_id).await;
+    if manager.store().is_lifecycle_owned(&snapshot.instance_id) {
+        return summary;
+    }
     let Some(metadata) = manager.store().get(&snapshot.instance_id).await else {
         return summary;
     };

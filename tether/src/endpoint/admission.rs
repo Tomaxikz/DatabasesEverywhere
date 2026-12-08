@@ -85,7 +85,6 @@ impl Admission {
         self.max_handshakes
     }
 
-    /// Takes a handshake permit without waiting.
     pub(super) fn try_handshake(&self) -> Option<OwnedSemaphorePermit> {
         self.handshakes.clone().try_acquire_owned().ok()
     }

@@ -15,6 +15,7 @@ pub(super) use boot_action::{ManagedBootAction, managed_boot_action};
 #[cfg(test)]
 pub(super) use disk_limits::isolate_disk_failure;
 pub(super) use disk_limits::restore_disk_limits;
+pub(crate) use known_instances::start_enrolled_member;
 #[cfg(test)]
 pub(super) use known_instances::start_known_instance;
 pub(super) use known_instances::{start_known_instances, sync_cpu_burst_limits};

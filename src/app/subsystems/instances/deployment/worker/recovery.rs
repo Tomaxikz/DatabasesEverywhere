@@ -52,6 +52,17 @@ pub(crate) async fn recover_on_boot(state: &AppState) -> Result<(), ApiError> {
         .map_err(migration_error)?;
     for migration in active {
         crate::subsystems::instances::route_fence::fence(state, &migration.instance_id).await;
+        if state.instances.is_lifecycle_owned(&migration.instance_id) {
+            // A replica group owns this database; migration recovery must not start,
+            // stop or republish it. The record stays active and the route stays fenced.
+            tracing::warn!(
+                event = "audit deployment_migration_recovery_skipped_for_replica_member",
+                migration_id = %migration.migration_id,
+                instance_id = %migration.instance_id,
+                "deployment migration recovery skipped for a replica group member"
+            );
+            continue;
+        }
         if migration.stage == MigrationStage::ManualIntervention {
             tracing::error!(
                 event = "audit deployment_migration_manual_intervention_retained",

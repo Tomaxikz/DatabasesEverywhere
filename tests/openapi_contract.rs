@@ -118,6 +118,8 @@ const ROUTE_SOURCES: &[&str] = &[
     include_str!("../src/app/routes/api/pools/_runtime_id_/power.rs"),
     include_str!("../src/app/routes/api/pools/_runtime_id_/status.rs"),
     include_str!("../src/app/routes/api/pools/mod.rs"),
+    include_str!("../src/app/routes/api/proxies/members.rs"),
+    include_str!("../src/app/routes/api/proxies/mod.rs"),
     include_str!("../src/app/routes/api/system/config.rs"),
     include_str!("../src/app/routes/api/system/import_export_scheduler/recommendation.rs"),
     include_str!("../src/app/routes/api/system/mod.rs"),
@@ -460,6 +462,8 @@ fn openapi_describes_the_current_response_contract() {
     assert!(!system_properties.contains("runtime"));
     assert!(!system_properties.contains("daemon_disk_enforcement_method"));
     assert!(system_properties.contains("gateways"));
+    assert!(system_properties.contains("replica_proxies"));
+    assert!(system_properties.contains("tether"));
     assert_eq!(
         literal(&schemas["SystemResponse"]["properties"]["api_readiness"]),
         Some("ready")

@@ -34,7 +34,7 @@ pub(crate) use deployment::{
     recover_on_boot as recover_deployment_migrations,
 };
 
-use normal_image_update::image_update_spec;
+pub(crate) use normal_image_update::image_update_spec;
 #[cfg(test)]
 use normal_image_update::quarantine_image_metadata;
 pub(crate) use normal_image_update::{run_image_update, spawn_owned_mutation_task};
@@ -100,6 +100,13 @@ pub async fn reconcile_instance(
 ) -> ApiResult<ReconcileResponse> {
     auth.require_scope(scopes::INSTANCES_WRITE)?;
     let _operation = state.instance_locks.lock(&instance_id).await;
+    crate::subsystems::replicas::guards::ensure_not_member(
+        &state,
+        &instance_id,
+        auth.token_name(),
+        "reconciling it",
+    )
+    .await?;
     let metadata = reconcile_instance_locked(&state, &instance_id).await?;
     Ok(ApiResponse::ok(ReconcileResponse {
         instance_id,
@@ -155,7 +162,7 @@ pub async fn power_instance(
 ) -> ApiResult<PowerResponse> {
     auth.require_scope(scopes::INSTANCES_WRITE)?;
     let action = request.action;
-    let instance = change_instance_state(&state, &instance_id, action)
+    let instance = change_instance_state(&state, &instance_id, action, auth.token_name())
         .await?
         .into_body();
     Ok(ApiResponse::ok(PowerResponse { instance, action }))

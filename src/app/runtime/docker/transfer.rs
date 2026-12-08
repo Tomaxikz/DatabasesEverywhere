@@ -193,7 +193,11 @@ pub(super) async fn ensure_bind_mount_sources(
     ensure_bind_mount_dir(&spec.data_path).await?;
     for mount in &spec.extra_mounts {
         if mount.read_only {
-            ensure_bind_mount_file(&mount.source).await?;
+            if mount.target == super::spec::RELAY_MOUNT_TARGET {
+                ensure_relay_dir(&mount.source).await?;
+            } else {
+                ensure_bind_mount_file(&mount.source).await?;
+            }
         } else {
             ensure_bind_mount_dir(&mount.source).await?;
         }
@@ -217,6 +221,7 @@ pub(super) async fn ensure_bind_mount_dir(path: &std::path::Path) -> Result<(), 
     Ok(())
 }
 
+/// A read-only mount of a single file: a real file, never a link, never created on the way.
 pub(super) async fn ensure_bind_mount_file(path: &std::path::Path) -> Result<(), DockerError> {
     let metadata = tokio::fs::symlink_metadata(path)
         .await
@@ -225,6 +230,20 @@ pub(super) async fn ensure_bind_mount_file(path: &std::path::Path) -> Result<(),
         return Err(DockerError::InvalidMountSource {
             path: path.display().to_string(),
             reason: "expected a real file".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The relay directory: a real directory that already exists, never a link.
+pub(super) async fn ensure_relay_dir(path: &std::path::Path) -> Result<(), DockerError> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(mount_source_io_error(path))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(DockerError::InvalidMountSource {
+            path: path.display().to_string(),
+            reason: "expected a real directory".to_string(),
         });
     }
     Ok(())

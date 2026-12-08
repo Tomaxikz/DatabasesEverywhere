@@ -93,7 +93,7 @@ paths:
       tags:
       - system
       summary: Merge a validated config patch into the daemon config file.
-      description: Writes config.yml and returns restart_required=true. Refuses identity/token, managed-path, container-image, S3-endpoint, executable-helper, Fuse helper, and tether edits, including replacement or removal of their ancestors. The allocation.prevent_cpu_overallocation, allocation.prevent_memory_overallocation, and allocation.prevent_disk_overallocation booleans may be changed independently; all default to true.
+      description: Writes config.yml and returns restart_required=true. Refuses identity/token, managed-path, container-image, S3-endpoint, executable-helper, Fuse helper, tether, and replicas edits, including replacement or removal of their ancestors. The allocation.prevent_cpu_overallocation, allocation.prevent_memory_overallocation, and allocation.prevent_disk_overallocation booleans may be changed independently; all default to true.
       operationId: patch_config
       requestBody:
         content:
@@ -1477,11 +1477,13 @@ paths:
       operationId: run_all_backups
       responses:
         '200':
-          description: Completed backups and skipped instances.
+          description: Completed backups and skipped instances. Replica group members are skipped with code detach_required.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunBackupsResponse'
+        '503':
+          description: Replica ownership is unavailable, so no instance can be safely backed up; nothing was done.
         default:
           $ref: '#/components/responses/ApiError'
       x-required-scope: backups:admin
@@ -1895,6 +1897,267 @@ paths:
         default:
           $ref: '#/components/responses/ApiError'
       x-required-scope: recovery:admin
+  /api/proxies:
+    post:
+      tags:
+      - replicas
+      summary: Create a replica proxy.
+      description: Reserves a client login on this node's PostgreSQL gateway for a server's replica group and returns the advertised endpoint (replicas.public_host and the gateway's port). The login routes nowhere until a primary is attached, and authentication through it fails closed. An identical repeat of an earlier create returns 200 with the same endpoint after verifying that the reservation is intact. 403 replicas_disabled when replicas.enabled is false. /api/system reports replica_proxies=false until the whole feature is available.
+      operationId: create_proxy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProxyRequest'
+        required: true
+      responses:
+        '200':
+          description: Identical repeat of an existing proxy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyEndpointResponse'
+        '201':
+          description: Proxy created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyEndpointResponse'
+        '403':
+          description: replicas_disabled, or missing scope.
+        '409':
+          description: 'proxy_conflict: the id or login is already used by a different proxy; login_in_use: an ordinary PostgreSQL instance uses the login; operation_in_progress: the proxy is being deleted.'
+        '422':
+          description: unsupported_replica_engine.
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:write
+  /api/proxies/{proxy_id}:
+    delete:
+      tags:
+      - replicas
+      summary: Delete a replica proxy.
+      description: 'Removes the proxy login from the primary, verifies that the member''s original login works, releases the member as an ordinary standalone database and deletes the proxy; requires confirm=true. Open proxy sessions are closed before the login is removed. 404 for an unknown proxy, which the panel treats as already deleted, so a node with replicas disabled answers 403 replicas_disabled instead and never looks like success. A proxy with replicas first aborts or detaches every replica (each becomes a standalone database with its own credentials), the primary last; 409 member_not_running when the primary''s database is stopped. A proxy whose primary attachment is blocked has that attachment given up first. The member is released durably only after the cluster identity and the original login have been re-verified; the proxy is removed once the member''s own endpoint is confirmed serving again, or deliberately withheld on affirmative evidence only (its disk limit has blocked it, or it is stopped with a stopped desired state; it is then published when it starts). Any other state answers 503 standalone_route_pending and keeps the proxy and a durable handoff claim: repeat the request.'
+      operationId: delete_proxy
+      parameters:
+      - name: proxy_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: confirm
+        in: query
+        description: Must be true.
+        required: true
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Proxy deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '403':
+          description: replicas_disabled, or missing scope.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: operation_in_progress or member_not_running.
+        '503':
+          description: standalone_route_pending, or the primary's database is unavailable.
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:write
+  /api/proxies/{proxy_id}/password:
+    patch:
+      tags:
+      - replicas
+      summary: Rotate a replica proxy's password.
+      description: 'Makes the new password authoritative on the proxy login before answering: open sessions are closed, the password is applied on the primary, the new one is verified and the old one proven dead, then the route reopens. A proxy without a primary rotates in storage alone. A password that is the same SCRAM password as the current one in another spelling (for example a non-breaking space for a space) is an idempotent success once the live login is verified, with nothing fenced. An identical retry resumes an unfinished rotation; repeating a completed one verifies it still holds. 409 member_not_running when the primary''s database is stopped.'
+      operationId: set_proxy_password
+      parameters:
+      - name: proxy_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetProxyPasswordRequest'
+        required: true
+      responses:
+        '200':
+          description: Password rotated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '403':
+          description: replicas_disabled, or missing scope.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: operation_in_progress or member_not_running.
+        '503':
+          description: The primary's database is unavailable; the rotation resumes on retry.
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:write
+  /api/proxies/{proxy_id}/members:
+    get:
+      tags:
+      - replicas
+      summary: List a replica proxy's members and their live state.
+      operationId: list_members
+      parameters:
+      - name: proxy_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Members; empty for a proxy without any.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembersResponse'
+        '403':
+          description: replicas_disabled, or missing scope.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:read
+    post:
+      tags:
+      - replicas
+      summary: Add a database to a replica proxy.
+      description: 'Enrolls a dedicated PostgreSQL instance on this node as the proxy''s primary or as a replica. Refuses other engines (unsupported_replica_engine), shared-pool databases (shared_member_unsupported) and instances absent from this node (instance_not_local) with 422. Attaching the primary fences the database''s own endpoint, creates a restricted proxy login on its cluster, verifies a login through it and only then opens the proxy: it answers 200 once routable, 409 incompatible_cluster for a cluster that is not a stock single-database cluster (or whose maintenance database is not superuser-owned), unsupported_postgres_version below PostgreSQL 17, original_credentials_invalid when the stored tenant credential does not log in, proxy_login_privileges when an adopted proxy role cannot be brought to the restricted identity, member_not_running for a stopped database. The cluster identity observed at admission is recorded with the reservation and re-verified, with the live login, immediately before the route opens. Repeating an attach that finished verifies it still holds; repeating one that was interrupted resumes it. Adding a replica (role replica) checks the target at that moment: the same image as the primary, enough disk, a primary that is serving and an empty target (a fresh dedicated cluster''s contents); a target that holds data is refused with 409 wipe_required unless wipe is true, one whose contents cannot be inspected with 409 contents_unverified, 507 replica_capacity_insufficient, 409 image_mismatch or unlogged_data_unsupported. It answers 202 once the member is reserved and fenced; the base backup runs in the background and progress, then lag, is reported by the members listing (syncing, then ready). Further additions wait in a durable queue. After a soft disk stop, free space and repeat the enrollment request for the same role. The daemon measures current usage before restarting the member. Repeating the request resumes a blocked one. A role or slot of the replica''s replication name that the daemon cannot show it created is refused with 409 link_role_foreign or slot_in_use and left in place; a primary that keeps unlimited WAL for slots that are not the daemon''s is refused with 409 wal_retention_unsafe rather than given a limit (a limit its owner set is never changed; one the daemon sets is recorded and restored after the last replica leaves). Repeating the request for a replica that is already a member reads its live condition, the same as the members listing: only a recovering follower of the cluster whose slot lost its WAL is rebuilt (202); a writable copy or another cluster that is still recorded as a member is refused with 409 repair_not_eligible and left as it is, and it is replaced only by removing it and adding it again with wipe.'
+      operationId: add_member
+      parameters:
+      - name: proxy_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddMemberRequest'
+        required: true
+      responses:
+        '200':
+          description: Primary attached and routable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '202':
+          description: Replica accepted; progress is reported by the members listing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '400':
+          description: Invalid input, or wipe requested for a primary.
+        '403':
+          description: replicas_disabled, missing scope, or member_server_mismatch.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: already_member, handoff_pending, primary_exists, primary_required, member_owner_unverified, member_not_running, incompatible_cluster, login_in_use, operation_in_progress or detach_required.
+        '422':
+          description: unsupported_replica_engine, shared_member_unsupported or instance_not_local.
+        '503':
+          description: The database is unavailable; an interrupted attach resumes on retry.
+        '507':
+          description: replica_capacity_insufficient.
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:write
+  /api/proxies/{proxy_id}/members/{instance_id}:
+    delete:
+      tags:
+      - replicas
+      summary: Remove a database from a replica proxy.
+      description: 'Detaches the primary: its proxy sessions are closed, the proxy login is removed from the database, the cluster identity and the original login are verified and the database becomes an ordinary standalone instance again with its own endpoint. The request answers 200 once that endpoint is confirmed serving, or deliberately withheld on affirmative evidence only: the instance''s disk limit has blocked it, or it is stopped and its desired state is stopped (it is then published when the instance starts). For an instance that should serve, completion needs the recorded cluster and runtime generation to be current, the original credential to log in, and the route to be published. Any other state (record missing, failed, quarantined, booting, an unrequested stop, another engine, a replaced runtime) answers 503 standalone_route_pending and keeps a durable handoff claim, so the request is repeated; while it is open no other proxy can enroll the instance (409 handoff_pending). A request naming another instance is never answered as success. 409 local_cleanup_unavailable when the full cleanup, tried in a rolled-back dry run, cannot run from the maintenance login, before the proxy login is closed; 409 execution_unsettled when a privileged execution ended ambiguously and could not yet be confirmed gone. 404 when the proxy or its membership is absent. A primary that still has replicas is refused with 409 primary_has_replicas. Removing a replica ends its enrollment: an unfinished initial copy returns to its original data. An enrolled replica finishes its accepted repair or rebuild before detaching. If that cannot finish safely, 409 rebuild_pending keeps the member enrolled. A following replica catches up while the proxy briefly closes to writers. Existing sessions are drained. Prepared transactions, unlogged tables, or a retained database that cannot be checked block detachment before the replication link is closed. After the replica replays the barrier, the proxy resumes serving and the detached copy is promoted and converted back to its own database name, login, tenant and maintenance passwords (409 replica_not_caught_up if it cannot catch up, nothing changed); then the standalone handoff applies; 409 member_not_running when the primary''s database is stopped (a primary''s login can only be removed from a live database); a replica stopped by an operator can be started for removal. A durable disk block or failed disk enforcement prevents that start. An interrupted removal resumes on retry. Removing a member whose attachment is blocked gives that attachment up: its login is removed and the database returns to standalone use.'
+      operationId: delete_member
+      parameters:
+      - name: proxy_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: instance_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Member removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '403':
+          description: replicas_disabled, or missing scope.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: primary_has_replicas, operation_in_progress, rebuild_pending, replica_not_caught_up, or member_not_running (a stopped primary only).
+        '503':
+          description: standalone_route_pending, or the database is unavailable.
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:write
+  /api/proxies/{proxy_id}/members/{instance_id}/primary:
+    post:
+      tags:
+      - replicas
+      summary: Make a member the proxy's primary.
+      description: 'Planned switchover. Repeating it for the current primary answers 200 only after verifying that the primary is ready, its route is open and the proxy login authenticates on it; a primary whose route was closed is brought back first (503 primary_not_serving if that fails). Promoting a replica is a planned switchover: the replica must be ready and following; writers are drained, a barrier is written, the replica must replay it, the old primary is stopped and parked, the replica is promoted and the proxy follows it (sessions are closed; clients reconnect to the same endpoint). 409 replica_not_ready, prepared_transactions_present or unlogged_data_unsupported leave the old primary serving. The old primary and every other member are then rebuilt from the new primary in the background.'
+      operationId: set_primary
+      parameters:
+      - name: proxy_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: instance_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmptyRequest'
+        required: true
+      responses:
+        '200':
+          description: The member is the primary and serving.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '403':
+          description: replicas_disabled, or missing scope.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: operation_in_progress.
+        '503':
+          description: primary_not_serving.
+        default:
+          $ref: '#/components/responses/ApiError'
+      x-required-scope: instances:write
   /api/ws-token:
     post:
       tags:
@@ -2120,6 +2383,21 @@ components:
           items:
             $ref: '#/components/schemas/ActivityBucket'
           maxItems: 1440
+      additionalProperties: false
+    AddMemberRequest:
+      type: object
+      required:
+      - instance_id
+      - role
+      properties:
+        instance_id:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/MemberRole'
+        wipe:
+          type: boolean
+          description: Allows replacing the contents of a replica's database. Never valid for a primary.
       additionalProperties: false
     ArtifactImportSource:
       type: object
@@ -2568,6 +2846,36 @@ components:
         limits:
           $ref: '#/components/schemas/PoolLimits'
       additionalProperties: false
+    CreateProxyRequest:
+      type: object
+      required:
+      - proxy_id
+      - server_id
+      - protocol
+      - username
+      - password
+      properties:
+        proxy_id:
+          type: string
+          format: uuid
+        server_id:
+          type: string
+          format: uuid
+        protocol:
+          $ref: '#/components/schemas/Protocol'
+          description: Only `postgres` can run behind a proxy.
+        username:
+          type: string
+          description: 'The login clients use: `px_` followed by 20 lowercase hex characters.'
+          pattern: ^px_[0-9a-f]{20}$
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          maxLength: 4096
+          minLength: 12
+          pattern: ^[^\u0000\r\n]+$
+      additionalProperties: false
     DeleteArtifactResponse:
       type: object
       required:
@@ -2835,6 +3143,13 @@ components:
         selection_key:
           type: string
       additionalProperties: false
+    EmptyRequest:
+      type: object
+      description: The body of a POST that carries no data.
+      additionalProperties: false
+    EmptyResponse:
+      type: object
+      description: The empty top-level object every successful mutation returns.
     Error:
       type: object
       required:
@@ -3622,6 +3937,43 @@ components:
         stderr:
           type: string
       additionalProperties: false
+    MemberRole:
+      type: string
+      enum:
+      - primary
+      - replica
+    MemberState:
+      type: string
+      description: The only member states the panel understands.
+      enum:
+      - syncing
+      - ready
+      - failed
+      - not_running
+    MemberStatusResponse:
+      type: object
+      required:
+      - instance_id
+      - state
+      properties:
+        instance_id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/MemberState'
+        message:
+          type: string
+      additionalProperties: false
+    MembersResponse:
+      type: object
+      required:
+      - members
+      properties:
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemberStatusResponse'
+      additionalProperties: false
     MonitoringActivity:
       type: object
       required:
@@ -4399,6 +4751,24 @@ components:
       - mongodb
       - clickhouse
       - qdrant
+    ProxyEndpointResponse:
+      type: object
+      required:
+      - proxy_id
+      - public_host
+      - public_port
+      properties:
+        proxy_id:
+          type: string
+          format: uuid
+        public_host:
+          type: string
+        public_port:
+          type: integer
+          format: int32
+          maximum: 65535
+          minimum: 1
+      additionalProperties: false
     PublicDiagnostic:
       type: object
       required:
@@ -4754,6 +5124,19 @@ components:
           items:
             $ref: '#/components/schemas/BackupIssue'
       additionalProperties: false
+    SetProxyPasswordRequest:
+      type: object
+      required:
+      - password
+      properties:
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          maxLength: 4096
+          minLength: 12
+          pattern: ^[^\u0000\r\n]+$
+      additionalProperties: false
     SharedPoolReport:
       type: object
       required:
@@ -4997,6 +5380,8 @@ components:
       - clickhouse_http_bind
       - clickhouse_http_port
       - qdrant_enabled
+      - replica_proxies
+      - tether
       - deployment_capabilities
       - gateways
       properties:
@@ -5006,6 +5391,9 @@ components:
           - databases-everywhere
         version:
           type: string
+        build_commit:
+          type: string
+          description: Git commit embedded by the release build.
         api_version:
           type: string
           example: 0.17.0
@@ -5088,6 +5476,13 @@ components:
           minimum: 0
         qdrant_enabled:
           type: boolean
+        replica_proxies:
+          type: boolean
+          description: |-
+            True when this node can create and run replica proxies: the feature is enabled and
+            there is an endpoint to advertise. False while it is off in the config.
+        tether:
+          $ref: '#/components/schemas/TetherReport'
         deployment_capabilities:
           type: array
           items:
@@ -5190,6 +5585,20 @@ components:
                 enum:
                 - engine_query_observed
                 - unavailable
+    TetherReport:
+      type: object
+      description: |-
+        Whether this node is linked to other nodes. The panel confirms a link from this object
+        together with the applied forwards.
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+        node:
+          type: string
+          description: This node's id while tether is enabled.
+      additionalProperties: false
     UnsupportedBackupInfo:
       type: object
       description: Retention never deletes it.
@@ -5381,3 +5790,5 @@ tags:
   description: Resources, activity and live streams.
 - name: admin
   description: Node-wide administration.
+- name: replicas
+  description: 'Replica proxies: one login over a primary and its standbys.'

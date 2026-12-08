@@ -20,7 +20,9 @@ pub(crate) mod setup;
 mod soft_disk_limiter;
 mod startup;
 
+pub(crate) use container_events::reconcile_container_state;
 pub(crate) use lifecycle::run_daemon;
+pub(crate) use startup::start_enrolled_member;
 
 #[cfg(test)]
 mod tests;

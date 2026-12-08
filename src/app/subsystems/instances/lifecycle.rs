@@ -30,6 +30,7 @@ pub(crate) async fn change_instance_state(
     state: &AppState,
     instance_id: &str,
     action: LifecycleAction,
+    actor: &str,
 ) -> ApiResult<InstanceMetadata> {
     let operation = state.instance_locks.lock(instance_id).await;
     let mut metadata = state
@@ -38,6 +39,13 @@ pub(crate) async fn change_instance_state(
         .await
         .ok_or(ApiError::NotFound)?;
     deployment::ensure_no_active_migration(state, instance_id).await?;
+    crate::subsystems::replicas::guards::ensure_not_member(
+        state,
+        instance_id,
+        actor,
+        "changing its power state",
+    )
+    .await?;
     if metadata.deployment_mode == crate::server::placement::DeploymentMode::Shared {
         let worker_state = state.clone();
         let worker_instance_id = instance_id.to_string();

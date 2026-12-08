@@ -219,6 +219,7 @@ async fn load_inventory(
 ) -> Result<Inventory, StrategyError> {
     let password = static_gate(ctx)?;
     let spec = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{INVENTORY_HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image: image.to_string(),
@@ -265,6 +266,7 @@ async fn capture_tree(
 
     let password = static_gate(ctx)?;
     let backup = BackupHelperSpec {
+        owner: None,
         name: ctx.job.resource_tag(),
         instance_id: ctx.metadata.instance_id.clone(),
         image: image.clone(),
@@ -287,6 +289,7 @@ async fn capture_tree(
     require_completed("mariadb-backup --backup", &output.stderr)?;
 
     let prepare = BackupHelperSpec {
+        owner: None,
         name: format!("{}_{PREPARE_HELPER_SUFFIX}", ctx.job.resource_tag()),
         instance_id: ctx.metadata.instance_id.clone(),
         image,

@@ -47,6 +47,13 @@ pub(super) async fn reject_duplicate_instance(
         )));
     }
 
+    crate::subsystems::replicas::guards::ensure_login_available(
+        state,
+        request.protocol,
+        &request.username,
+    )
+    .await?;
+
     let instances = state.instances.list().await;
     let route_exists =
         instances.iter().any(

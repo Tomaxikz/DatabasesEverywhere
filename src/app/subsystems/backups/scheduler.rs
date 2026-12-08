@@ -1,13 +1,36 @@
 use super::run::backup_instance;
-use super::types::RunBackupResponse;
+use super::types::{BackupAttempt, BackupIssue, RunBackupResponse};
 use crate::routes::http::router::AppState;
+use crate::routes::http::{diagnostics::PublicDiagnostic, response::ApiError};
 use std::time::Duration;
 use tokio::time::sleep;
 
-pub(crate) async fn backup_all_instances(state: &AppState) -> RunBackupResponse {
+/// One backup pass. Membership is decided per instance, under that instance's backup
+/// permit, so a database enrolled during the pass is skipped rather than captured.
+/// Errors only when replica ownership is unavailable, never by quietly doing nothing.
+pub(crate) async fn backup_all_instances(
+    state: &AppState,
+    actor: &str,
+) -> Result<RunBackupResponse, ApiError> {
+    state
+        .replicas
+        .ownership()
+        .ensure_available()
+        .map_err(crate::subsystems::replicas::guards::unavailable)?;
     let mut response = RunBackupResponse::default();
     for metadata in state.instances.list().await {
-        let result = backup_instance(state, &metadata.instance_id, None).await;
+        let result = match backup_instance(state, &metadata.instance_id, None, actor).await {
+            Err(ApiError::Coded { code, message, .. })
+                if code == crate::subsystems::replicas::guards::DETACH_REQUIRED =>
+            {
+                Ok(BackupAttempt::Skipped(BackupIssue {
+                    instance_id: metadata.instance_id.clone(),
+                    protocol: metadata.protocol,
+                    reason: PublicDiagnostic::public(code, message),
+                }))
+            }
+            other => other,
+        };
         response.record(&metadata, result);
     }
     if response.failed.is_empty() {
@@ -28,7 +51,24 @@ pub(crate) async fn backup_all_instances(state: &AppState) -> RunBackupResponse 
             "backup pass finished with failures; not every instance has a new backup"
         );
     }
-    response
+    Ok(response)
+}
+
+/// Runs one pass for the scheduler and records a pass that could not run as failed.
+/// True when the pass ran.
+pub(super) async fn scheduled_pass(state: &AppState) -> bool {
+    match backup_all_instances(state, "daemon").await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(
+                event = "audit backup_pass_finished",
+                status = "failed",
+                %error,
+                "backup pass could not run; no instance has a new backup"
+            );
+            false
+        }
+    }
 }
 
 pub fn start_scheduler(state: AppState) {
@@ -47,7 +87,7 @@ pub fn start_scheduler(state: AppState) {
             "automatic backups enabled"
         );
         if run_on_startup && !*shutdown.borrow() {
-            backup_all_instances(&state).await;
+            let _ = scheduled_pass(&state).await;
         }
         loop {
             tokio::select! {
@@ -58,7 +98,7 @@ pub fn start_scheduler(state: AppState) {
                         break;
                     }
                 }
-                () = sleep(interval) => { backup_all_instances(&state).await; },
+                () = sleep(interval) => { let _ = scheduled_pass(&state).await; },
             }
         }
     });

@@ -48,4 +48,13 @@ runs:
       env:
         ASSET_ARCH: ${{ inputs.asset-arch }}
         RUST_TARGET: ${{ inputs.rust-target }}
-      run: bash .github/ci/build-release-target.sh "$RUST_TARGET" "$ASSET_ARCH"
+      run: |
+        DBEV_BUILD_COMMIT="$(git rev-parse --verify 'HEAD^{commit}')"
+        export DBEV_BUILD_COMMIT
+        bash .github/ci/build-release-target.sh "$RUST_TARGET" "$ASSET_ARCH"
+        if [[ "$ASSET_ARCH" == x86_64 ]]; then
+          binary="${DBEV_RELEASE_OUTPUT_DIR:-target/release-artifacts}/dbev-x86_64-linux"
+          digest="$(sha256sum "$binary" | cut -d ' ' -f 1)"
+          "$binary" build-info | jq -e --arg commit "$DBEV_BUILD_COMMIT" --arg digest "$digest" \
+            '.build_commit == $commit and .sha256 == $digest'
+        fi

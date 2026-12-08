@@ -286,7 +286,7 @@ pub(super) async fn reconcile_snapshot(state: &AppState) {
     reconcile_shared_snapshot(state).await;
 }
 
-pub(super) async fn reconcile_container_state(
+pub(crate) async fn reconcile_container_state(
     state: &AppState,
     instance_id: &str,
     event: Option<ManagedContainerEvent>,
@@ -294,7 +294,34 @@ pub(super) async fn reconcile_container_state(
     let Some(_mutation) = state.daemon_shutdown.try_admit_background_mutation() else {
         return Ok(());
     };
-    let _operation = state.instance_locks.lock(instance_id).await;
+    // A replica group's own recovery owns its members' runtimes, and takes the proxy's
+    // topology lock before the instance's, so an owned instance is handed to it with no
+    // instance lock held. Enrollment can happen while this waits for the lock; then the guard
+    // is released and the event is dispatched again as the group's, never dropped.
+    let mut attempts = 0;
+    let _operation = loop {
+        if state.instances.is_lifecycle_owned(instance_id) {
+            use crate::subsystems::replicas::recovery::EventOutcome;
+            // `Retry` is already queued for the background worker; either way this event is done.
+            if matches!(
+                crate::subsystems::replicas::recovery::member_event(state, instance_id).await,
+                EventOutcome::Handled | EventOutcome::Retry
+            ) {
+                return Ok(());
+            }
+        }
+        let guard = state.instance_locks.lock(instance_id).await;
+        if !state.instances.is_lifecycle_owned(instance_id) {
+            break guard;
+        }
+        drop(guard);
+        attempts += 1;
+        if attempts >= 5 {
+            tracing::warn!(%instance_id, "an instance keeps changing owners; the container event is queued to be handled again");
+            crate::subsystems::replicas::recovery::schedule_event(state, instance_id);
+            return Ok(());
+        }
+    };
     let Some(metadata) = state.instances.get(instance_id).await else {
         return Ok(());
     };

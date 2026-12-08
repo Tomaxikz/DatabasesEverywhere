@@ -7,7 +7,12 @@ use secrecy::SecretString;
 use tokio::sync::RwLock;
 
 use super::metadata::{DesiredInstanceState, InstanceMetadata, InstanceStatus};
+use super::ownership::OwnershipIndex;
 use super::placement::DeploymentMode;
+use super::proxy_routes::{
+    DirectFence, ProxyResolution, ProxyRoute, ProxyRouteSpec, ProxyTarget, StandaloneRoute,
+    serves_database,
+};
 use crate::{databases::protocol::Protocol, utils::backend::BackendEndpoint};
 
 #[derive(Debug, Clone)]
@@ -43,15 +48,203 @@ pub enum DatabaseRouteResolution<T> {
     Ambiguous,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct InstanceStore {
     inner: Arc<RwLock<InstanceState>>,
+    ownership: Arc<OwnershipIndex>,
+}
+
+impl Default for InstanceStore {
+    fn default() -> Self {
+        let ownership = Arc::new(OwnershipIndex::default());
+        Self {
+            inner: Arc::new(RwLock::new(InstanceState::new(Arc::clone(&ownership)))),
+            ownership,
+        }
+    }
 }
 
 impl InstanceStore {
     pub async fn replace_all(&self, instances: Vec<InstanceMetadata>) {
         let mut state = self.inner.write().await;
-        *state = InstanceState::from_instances(instances);
+        *state = InstanceState::from_instances(instances, Arc::clone(&self.ownership));
+    }
+
+    /// Which instances a replica group owns. An owned instance is never published to the
+    /// gateway by any update or rebuild of this store, and background components that
+    /// would start, upgrade, harden or reconcile it on their own skip it (`list_unowned`).
+    pub(crate) fn ownership(&self) -> Arc<OwnershipIndex> {
+        Arc::clone(&self.ownership)
+    }
+
+    pub(crate) fn is_lifecycle_owned(&self, instance_id: &str) -> bool {
+        self.ownership.is_owned(instance_id)
+    }
+
+    /// `list` without the instances a replica group owns.
+    pub async fn list_unowned(&self) -> Vec<InstanceMetadata> {
+        let state = self.inner.read().await;
+        state
+            .instances
+            .values()
+            .filter(|metadata| !self.ownership.is_owned(&metadata.instance_id))
+            .map(|metadata| metadata.as_ref().clone())
+            .collect()
+    }
+
+    /// Whether `username` is a reserved proxy login: the gateway's only extra work for an
+    /// ordinary login, one in-memory lookup.
+    pub(crate) fn is_proxy_login(&self, username: &str) -> bool {
+        self.ownership.is_proxy_login(username)
+    }
+
+    /// Opens a proxy login to its primary. Refused unless the instance is owned by that
+    /// proxy, eligible to serve and exactly the generation and endpoint that was verified.
+    pub(crate) async fn publish_proxy_route(&self, spec: ProxyRouteSpec) -> bool {
+        let mut state = self.inner.write().await;
+        state.publish_proxy_route(spec)
+    }
+
+    pub(crate) async fn withdraw_proxy_route(&self, login: &str) -> bool {
+        let mut state = self.inner.write().await;
+        state.proxy_routes.remove(login).is_some()
+    }
+
+    /// Withdraws a proxy route and hands it back, so a reservation that definitely fails
+    /// can restore exactly what was serving.
+    pub(crate) async fn take_proxy_route(&self, login: &str) -> Option<ProxyRoute> {
+        let mut state = self.inner.write().await;
+        state.proxy_routes.remove(login)
+    }
+
+    /// Puts a taken route back with its own revision, but only if everything it was
+    /// verified against still holds and nothing else was published for the login.
+    pub(crate) async fn restore_proxy_route(&self, route: ProxyRoute) -> bool {
+        let mut state = self.inner.write().await;
+        state.restore_proxy_route(route)
+    }
+
+    /// Fences a member's direct route for enrollment and reports what it was.
+    pub(crate) async fn fence_for_enrollment(&self, instance_id: &str) -> Option<DirectFence> {
+        let mut state = self.inner.write().await;
+        let prior = DirectFence {
+            was_fenced: state.fenced_instances.contains(instance_id),
+            was_pinned: state.pinned_fences.contains(instance_id),
+        };
+        if !state.fence_existing(instance_id) {
+            return None;
+        }
+        state.pinned_fences.insert(instance_id.to_string());
+        Some(prior)
+    }
+
+    /// Undoes `fence_for_enrollment` after a reservation that is known not to have happened.
+    pub(crate) async fn restore_after_refused_enrollment(
+        &self,
+        instance_id: &str,
+        prior: DirectFence,
+    ) {
+        let mut state = self.inner.write().await;
+        if !prior.was_pinned {
+            state.pinned_fences.remove(instance_id);
+        }
+        if !prior.was_fenced
+            && let Some(metadata) = state.instances.get(instance_id).map(|m| m.as_ref().clone())
+        {
+            state.upsert(metadata);
+        }
+    }
+
+    /// Lifts the handoff fence of a released member and reports whether its own route now serves.
+    /// Bound to the runtime generation the claim was made for, and it never touches an instance a
+    /// group owns again (an old handoff cannot clear a newer operation's fence): both answer
+    /// `Pending` with the fence left exactly as it was.
+    pub(crate) async fn hand_back_routes(
+        &self,
+        instance_id: &str,
+        generation: &str,
+    ) -> StandaloneRoute {
+        let mut state = self.inner.write().await;
+        let Some(metadata) = state.instances.get(instance_id).map(|m| m.as_ref().clone()) else {
+            return StandaloneRoute::Pending("the instance record is not loaded");
+        };
+        if metadata.created_at != generation {
+            return StandaloneRoute::Pending("the instance is in another runtime generation");
+        }
+        if state.ownership.is_owned(instance_id) {
+            return StandaloneRoute::Pending("a replica group owns the instance again");
+        }
+        if metadata.protocol != Protocol::Postgres {
+            return StandaloneRoute::Pending("the instance is not a PostgreSQL database");
+        }
+        state.pinned_fences.remove(instance_id);
+        state.upsert(metadata.clone());
+        let serving = route_eligible(&metadata)
+            && !state.fenced_instances.contains(instance_id)
+            && matches!(
+                state.postgres_routes.resolve(
+                    &metadata.database.username,
+                    Some(&metadata.database.name)
+                ),
+                RouteKeyResolution::Found { instance_id: routed, .. } if routed == instance_id
+            );
+        if serving {
+            StandaloneRoute::Published
+        } else {
+            StandaloneRoute::Pending("the route is not published")
+        }
+    }
+
+    /// Withdraws every proxy route whose primary is `instance_id`.
+    pub(crate) async fn withdraw_proxy_routes_for(&self, instance_id: &str) {
+        let mut state = self.inner.write().await;
+        state.drop_proxy_routes_for(instance_id);
+    }
+
+    pub(crate) async fn proxy_route(&self, login: &str) -> Option<ProxyRouteSpec> {
+        let state = self.inner.read().await;
+        state
+            .proxy_routes
+            .get(login)
+            .map(|route| route.spec.clone())
+    }
+
+    pub(crate) async fn resolve_proxy_login(
+        &self,
+        username: &str,
+        database: Option<&str>,
+    ) -> ProxyResolution {
+        if !self.ownership.is_proxy_login(username) {
+            return ProxyResolution::NotProxy;
+        }
+        let state = self.inner.read().await;
+        let Some(route) = state.proxy_routes.get(username) else {
+            return ProxyResolution::Closed;
+        };
+        if !serves_database(&route.spec, database) {
+            return ProxyResolution::Closed;
+        }
+        let Some(metadata) = state.instances.get(&route.spec.primary_id) else {
+            return ProxyResolution::Closed;
+        };
+        ProxyResolution::Found(ProxyTarget {
+            login: route.spec.login.clone(),
+            proxy_revision: route.revision,
+            database: route.spec.database.clone(),
+            instance_id: route.spec.primary_id.clone(),
+            instance_generation: route.spec.generation.clone(),
+            endpoint: route.spec.endpoint.clone(),
+            connection_limit: connection_limit(metadata),
+        })
+    }
+
+    /// Whether the proxy route a handshake resolved is still the one published.
+    pub(crate) async fn proxy_route_is_current(&self, login: &str, revision: u64) -> bool {
+        let state = self.inner.read().await;
+        state
+            .proxy_routes
+            .get(login)
+            .is_some_and(|route| route.revision == revision)
     }
 
     pub async fn upsert(&self, metadata: InstanceMetadata) {
@@ -371,12 +564,14 @@ fn resolve_database_target<T>(
     }
 }
 
-#[derive(Default)]
 struct InstanceState {
     instances: HashMap<String, Arc<InstanceMetadata>>,
     shared_members: HashMap<String, HashSet<String>>,
     fenced_instances: HashSet<String>,
     pinned_fences: HashSet<String>,
+    ownership: Arc<OwnershipIndex>,
+    /// Open proxy logins. Empty on a node without replica proxies.
+    proxy_routes: HashMap<String, ProxyRoute>,
     route_revisions: HashMap<String, u64>,
     next_route_revision: u64,
     postgres_routes: DatabaseRoutes,
@@ -398,8 +593,31 @@ fn route_eligible(metadata: &InstanceMetadata) -> bool {
 }
 
 impl InstanceState {
-    fn from_instances(instances: Vec<InstanceMetadata>) -> Self {
-        let mut state = Self::default();
+    fn new(ownership: Arc<OwnershipIndex>) -> Self {
+        Self {
+            instances: HashMap::new(),
+            shared_members: HashMap::new(),
+            fenced_instances: HashSet::new(),
+            pinned_fences: HashSet::new(),
+            ownership,
+            proxy_routes: HashMap::new(),
+            route_revisions: HashMap::new(),
+            next_route_revision: 0,
+            postgres_routes: DatabaseRoutes::default(),
+            mariadb_routes: DatabaseRoutes::default(),
+            mysql_routes: DatabaseRoutes::default(),
+            mongodb_routes: DatabaseRoutes::default(),
+            clickhouse_routes: DatabaseRoutes::default(),
+            qdrant_routes: HashMap::new(),
+            redis_routes: HashMap::new(),
+            valkey_routes: HashMap::new(),
+            redis_password_routes: HashMap::new(),
+            valkey_password_routes: HashMap::new(),
+        }
+    }
+
+    fn from_instances(instances: Vec<InstanceMetadata>, ownership: Arc<OwnershipIndex>) -> Self {
+        let mut state = Self::new(ownership);
         for metadata in instances {
             state.upsert(metadata);
         }
@@ -409,7 +627,15 @@ impl InstanceState {
     fn upsert(&mut self, metadata: InstanceMetadata) {
         self.bump_route_revision(&metadata.instance_id);
         self.remove_routes_for(&metadata.instance_id);
-        if self.pinned_fences.contains(&metadata.instance_id) {
+        self.sync_proxy_routes(&metadata);
+        // Ownership alone keeps a member's direct route closed, whatever pins exist. So
+        // does a reserved proxy login: a path that republishes an ordinary instance (import,
+        // recovery) must not shadow or be shadowed by a proxy.
+        if self.pinned_fences.contains(&metadata.instance_id)
+            || self.ownership.is_owned(&metadata.instance_id)
+            || (metadata.protocol == Protocol::Postgres
+                && self.ownership.is_proxy_login(&metadata.database.username))
+        {
             self.fenced_instances.insert(metadata.instance_id.clone());
             self.store_metadata(metadata);
             return;
@@ -501,10 +727,81 @@ impl InstanceState {
         }
     }
 
+    fn publish_proxy_route(&mut self, spec: ProxyRouteSpec) -> bool {
+        let Some(metadata) = self.instances.get(&spec.primary_id) else {
+            return false;
+        };
+        let owned_by_proxy = self
+            .ownership
+            .owner_of(&spec.primary_id)
+            .ok()
+            .flatten()
+            .is_some_and(|owner| owner == spec.proxy_id);
+        if !owned_by_proxy
+            || !route_eligible(metadata)
+            || metadata.created_at != spec.generation
+            || metadata.backend != spec.endpoint
+        {
+            return false;
+        }
+        self.next_route_revision = self.next_route_revision.wrapping_add(1).max(1);
+        let revision = self.next_route_revision;
+        self.proxy_routes
+            .insert(spec.login.clone(), ProxyRoute { spec, revision });
+        true
+    }
+
+    fn restore_proxy_route(&mut self, route: ProxyRoute) -> bool {
+        let spec = &route.spec;
+        let Some(metadata) = self.instances.get(&spec.primary_id) else {
+            return false;
+        };
+        let owned_by_proxy = self
+            .ownership
+            .owner_of(&spec.primary_id)
+            .ok()
+            .flatten()
+            .is_some_and(|owner| owner == spec.proxy_id);
+        if !owned_by_proxy
+            || self.proxy_routes.contains_key(&spec.login)
+            || !route_eligible(metadata)
+            || metadata.created_at != spec.generation
+            || metadata.backend != spec.endpoint
+        {
+            return false;
+        }
+        self.proxy_routes.insert(spec.login.clone(), route);
+        true
+    }
+
+    /// Withdraws every proxy route whose primary is `instance_id`.
+    fn drop_proxy_routes_for(&mut self, instance_id: &str) {
+        if !self.proxy_routes.is_empty() {
+            self.proxy_routes
+                .retain(|_, route| route.spec.primary_id != instance_id);
+        }
+    }
+
+    /// After a republish, keeps a proxy route only while its primary still is the
+    /// generation and endpoint it was verified as and can serve.
+    fn sync_proxy_routes(&mut self, metadata: &InstanceMetadata) {
+        if self.proxy_routes.is_empty() {
+            return;
+        }
+        let eligible = route_eligible(metadata);
+        self.proxy_routes.retain(|_, route| {
+            route.spec.primary_id != metadata.instance_id
+                || (eligible
+                    && route.spec.generation == metadata.created_at
+                    && route.spec.endpoint == metadata.backend)
+        });
+    }
+
     fn fence_existing(&mut self, instance_id: &str) -> bool {
         if !self.instances.contains_key(instance_id) {
             return false;
         }
+        self.drop_proxy_routes_for(instance_id);
         self.bump_route_revision(instance_id);
         self.remove_routes_for(instance_id);
         self.fenced_instances.insert(instance_id.to_string());
@@ -528,6 +825,7 @@ impl InstanceState {
     }
 
     fn upsert_fenced(&mut self, metadata: InstanceMetadata) {
+        self.drop_proxy_routes_for(&metadata.instance_id);
         self.bump_route_revision(&metadata.instance_id);
         self.remove_routes_for(&metadata.instance_id);
         self.fenced_instances.insert(metadata.instance_id.clone());
@@ -575,6 +873,7 @@ impl InstanceState {
     }
 
     fn remove(&mut self, instance_id: &str) -> Option<InstanceMetadata> {
+        self.drop_proxy_routes_for(instance_id);
         self.bump_route_revision(instance_id);
         self.remove_routes_for(instance_id);
         self.fenced_instances.remove(instance_id);

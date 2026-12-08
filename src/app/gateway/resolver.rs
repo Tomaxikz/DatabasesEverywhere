@@ -1,6 +1,7 @@
 use crate::gateway::protocols::qdrant::QdrantRouteKey;
 use crate::{
     server::monitoring::ActivityCounter,
+    server::proxy_routes::ProxyResolution,
     server::state::{DatabaseRouteResolution, InstanceStore, MariadbRouteTarget, RouteTarget},
     subsystems::monitoring::resources::{NetworkCounter, ResourceCache},
     utils::backend::BackendEndpoint,
@@ -21,6 +22,27 @@ pub(crate) struct PendingPostgresRoute {
     pub target: ResolvedRoute,
     pub connection_limit: Option<usize>,
     pub route_revision: u64,
+    /// Set when the route is a replica proxy's: currency is then the proxy route's, since the
+    /// primary's own direct route stays fenced while it is enrolled.
+    pub proxy_login: Option<String>,
+}
+
+/// What a handshake rechecks on both sides of authentication and quota acquisition.
+#[derive(Debug, Clone)]
+pub(crate) struct RouteCheck {
+    instance_id: String,
+    revision: u64,
+    proxy_login: Option<String>,
+}
+
+impl PendingPostgresRoute {
+    pub(crate) fn check(&self) -> RouteCheck {
+        RouteCheck {
+            instance_id: self.target.instance_id.clone(),
+            revision: self.route_revision,
+            proxy_login: self.proxy_login.clone(),
+        }
+    }
 }
 
 pub(crate) struct ResolvedMariadbRoute {
@@ -43,6 +65,11 @@ pub(crate) struct PendingMongodbRoute {
     database: String,
     connection_limit: Option<usize>,
     route_revision: u64,
+}
+
+enum RouteCheckKind {
+    Instance(u64),
+    Proxy { login: String, revision: u64 },
 }
 
 #[derive(Clone)]
@@ -100,7 +127,7 @@ impl RouteResolver {
                     target.instance_id,
                     target.instance_generation,
                     target.endpoint,
-                    route_revision,
+                    RouteCheckKind::Instance(route_revision),
                     session,
                 )
                 .await
@@ -111,6 +138,7 @@ impl RouteResolver {
                             target,
                             connection_limit,
                             route_revision,
+                            proxy_login: None,
                         },
                     }
                 })
@@ -120,8 +148,73 @@ impl RouteResolver {
         }
     }
 
-    pub(crate) async fn route_is_current(&self, instance_id: &str, revision: u64) -> bool {
-        self.store.route_is_current(instance_id, revision).await
+    /// Whether `username` is a reserved replica-proxy login. Callers use it to route the
+    /// handshake; it is one in-memory lookup and never does I/O.
+    pub(crate) fn is_proxy_login(&self, username: &str) -> bool {
+        self.store.is_proxy_login(username)
+    }
+
+    /// Resolves a replica-proxy login to its primary. A reserved login whose route is not
+    /// open, or whose startup carries a second identity key or asks for replication, ends
+    /// here: it is never looked up among the ordinary routes.
+    pub(crate) async fn resolve_proxy_postgres(
+        &self,
+        username: &str,
+        database: Option<&str>,
+        startup_packet: &[u8],
+    ) -> DatabaseRouteResolution<PendingPostgresRoute> {
+        let clean = crate::gateway::protocols::postgres::proxy_startup_flags(startup_packet)
+            .is_ok_and(|flags| !flags.duplicate_key && !flags.replication);
+        if !clean {
+            return DatabaseRouteResolution::NotFound;
+        }
+        let ProxyResolution::Found(target) =
+            self.store.resolve_proxy_login(username, database).await
+        else {
+            return DatabaseRouteResolution::NotFound;
+        };
+        // Pending and authenticated accounting are the primary's, by its instance id.
+        let session = self.sessions.open_pending(&target.instance_id);
+        let connection_limit = target.connection_limit;
+        let proxy_revision = target.proxy_revision;
+        let login = target.login;
+        self.finish_route(
+            target.instance_id,
+            target.instance_generation,
+            target.endpoint,
+            RouteCheckKind::Proxy {
+                login: login.clone(),
+                revision: proxy_revision,
+            },
+            session,
+        )
+        .await
+        .map_or(DatabaseRouteResolution::NotFound, |route| {
+            DatabaseRouteResolution::Found {
+                database: target.database,
+                target: PendingPostgresRoute {
+                    target: route,
+                    connection_limit,
+                    route_revision: proxy_revision,
+                    proxy_login: Some(login),
+                },
+            }
+        })
+    }
+
+    pub(crate) async fn check_is_current(&self, check: &RouteCheck) -> bool {
+        match &check.proxy_login {
+            Some(login) => {
+                self.store
+                    .proxy_route_is_current(login, check.revision)
+                    .await
+            }
+            None => {
+                self.store
+                    .route_is_current(&check.instance_id, check.revision)
+                    .await
+            }
+        }
     }
 
     pub(crate) async fn resolve_redis(&self, username: &str) -> Option<ResolvedRoute> {
@@ -265,10 +358,21 @@ impl RouteResolver {
             instance_id,
             instance_generation,
             endpoint,
-            route_revision,
+            RouteCheckKind::Instance(route_revision),
             session,
         )
         .await
+    }
+
+    async fn route_kind_is_current(&self, instance_id: &str, kind: &RouteCheckKind) -> bool {
+        match kind {
+            RouteCheckKind::Instance(revision) => {
+                self.store.route_is_current(instance_id, *revision).await
+            }
+            RouteCheckKind::Proxy { login, revision } => {
+                self.store.proxy_route_is_current(login, *revision).await
+            }
+        }
     }
 
     async fn finish_route(
@@ -276,14 +380,10 @@ impl RouteResolver {
         instance_id: String,
         instance_generation: String,
         endpoint: BackendEndpoint,
-        route_revision: u64,
+        kind: RouteCheckKind,
         session: crate::gateway::sessions::TenantSession,
     ) -> Option<ResolvedRoute> {
-        if !self
-            .store
-            .route_is_current(&instance_id, route_revision)
-            .await
-        {
+        if !self.route_kind_is_current(&instance_id, &kind).await {
             return None;
         }
         let network = self.resources.network_counter(&instance_id).await;
@@ -291,11 +391,7 @@ impl RouteResolver {
             .resources
             .activity_counter(&instance_id, &instance_generation)
             .await;
-        if !self
-            .store
-            .route_is_current(&instance_id, route_revision)
-            .await
-        {
+        if !self.route_kind_is_current(&instance_id, &kind).await {
             return None;
         }
         Some(ResolvedRoute {

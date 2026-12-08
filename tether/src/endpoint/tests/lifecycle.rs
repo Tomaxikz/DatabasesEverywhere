@@ -183,7 +183,6 @@ async fn a_shutdown_nobody_waits_for_still_empties_the_accept_queue() {
     });
     eventually("the stream to be queued", || b.queued_incoming() == 1).await;
 
-    // Polled once and dropped.
     let abandoned = tokio::time::timeout(Duration::ZERO, b.shutdown()).await;
     assert!(
         abandoned.is_err(),

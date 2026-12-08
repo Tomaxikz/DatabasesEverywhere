@@ -16,7 +16,7 @@ use crate::{
         disk::soft::SoftDiskLimiter, jobs::import_export::ImportExportJobs, locks::InstanceLocks,
         manager::InstanceManager, placement::PlacementRepository, state::InstanceStore,
     },
-    storage::backup_jobs::BackupJobRepository,
+    storage::{backup_jobs::BackupJobRepository, repositories::ReplicaRepository},
     subsystems::{
         artifacts::ArtifactDownloadTickets,
         import_export::ImportUploadService,
@@ -47,6 +47,9 @@ pub struct AppStateData {
     pub import_export_jobs: ImportExportJobs,
     /// Journal of online backup jobs, survives restarts.
     pub backup_jobs: BackupJobRepository,
+    pub(crate) replicas: ReplicaRepository,
+    /// The database side of replica proxies; tests substitute their own.
+    pub(crate) replica_engine: crate::subsystems::replicas::engine::EngineHandle,
     pub import_uploads: ImportUploadService,
     pub api_rate_limiter: ApiRateLimiter,
     pub install_progress: InstallProgressStore,

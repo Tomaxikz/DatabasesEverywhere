@@ -37,8 +37,18 @@ pub(super) async fn backup_instance(
     state: &AppState,
     instance_id: &str,
     mode: Option<DedicatedBackupMode>,
+    actor: &str,
 ) -> Result<BackupAttempt, ApiError> {
     let admission = admit_backup(state, instance_id)?;
+    // The decisive ownership check, made while the exclusive permit is held; the permit
+    // stays with the backup until it finishes.
+    crate::subsystems::replicas::guards::ensure_not_member(
+        state,
+        instance_id,
+        actor,
+        "taking a new backup",
+    )
+    .await?;
     let state = state.clone();
     let instance_id = instance_id.to_string();
     tokio::spawn(async move { run_backup(state, instance_id, mode, admission).await })

@@ -222,7 +222,13 @@ mod tests {
             .expect("expected a value from oneshot");
 
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         let body = json_body(response).await;
+        let commit = crate::utils::constants::BUILD_COMMIT.map(Value::from);
+        assert_eq!(body.get("build_commit"), commit.as_ref());
         assert_eq!(body["api_readiness"], "ready");
         assert_eq!(body["gateways"]["status"], "failed");
         assert_eq!(body["api_rate_limit_per_minute"], 600);

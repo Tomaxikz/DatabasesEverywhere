@@ -27,6 +27,9 @@ const FORBIDDEN_PATCH_PATHS: &[&[&str]] = &[
     // Node identity and where it connects: a remote patch must not repoint a node at another
     // cluster, add peers, or open forwards.
     &["tether"],
+    // Enabling it changes boot ownership of enrolled containers, and public_host is the
+    // address handed to clients as the proxy endpoint.
+    &["replicas"],
     &["disk", "fuse_quota_binary"],
     &["disk", "fuse_quota_binary_sha256"],
     &["backups", "storage", "s3", "endpoint"],
@@ -61,7 +64,7 @@ impl ConfigPatchCoordinator {
     path = "/api/system/config",
     tag = "system",
     summary = "Merge a validated config patch into the daemon config file.",
-    description = "Writes config.yml and returns restart_required=true. Refuses identity/token, managed-path, container-image, S3-endpoint, executable-helper, Fuse helper, and tether edits, including replacement or removal of their ancestors. The allocation.prevent_cpu_overallocation, allocation.prevent_memory_overallocation, and allocation.prevent_disk_overallocation booleans may be changed independently; all default to true.",
+    description = "Writes config.yml and returns restart_required=true. Refuses identity/token, managed-path, container-image, S3-endpoint, executable-helper, Fuse helper, tether, and replicas edits, including replacement or removal of their ancestors. The allocation.prevent_cpu_overallocation, allocation.prevent_memory_overallocation, and allocation.prevent_disk_overallocation booleans may be changed independently; all default to true.",
     extensions(("x-required-scope" = json!(scopes::CONFIG_ADMIN))),
     request_body = std::collections::HashMap<String, Value>,
     responses((status = 200, description = "Config patch applied.", body = ConfigPatchResponse))
@@ -243,6 +246,23 @@ mod tests {
             ),
             ("tether removal", serde_json::json!({ "tether": null })),
             ("tether replacement", serde_json::json!({ "tether": "off" })),
+            (
+                "replicas enable",
+                serde_json::json!({ "replicas": { "enabled": true } }),
+            ),
+            (
+                "replicas public host",
+                serde_json::json!({ "replicas": { "public_host": "attacker.example" } }),
+            ),
+            (
+                "replicas public port",
+                serde_json::json!({ "replicas": { "public_port": 1 } }),
+            ),
+            ("replicas removal", serde_json::json!({ "replicas": null })),
+            (
+                "replicas replacement",
+                serde_json::json!({ "replicas": "on" }),
+            ),
             (
                 "Kopia ancestor replacement",
                 serde_json::json!({ "backups": { "storage": { "kopia": null } } }),

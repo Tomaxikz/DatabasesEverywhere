@@ -19,7 +19,64 @@ pub(crate) fn state(
     manager: InstanceManager,
     pool: SqlitePool,
 ) -> AppState {
+    state_with_engine(
+        config,
+        config_path,
+        api_token,
+        instances,
+        manager,
+        pool,
+        None,
+    )
+}
+
+/// `engine` replaces the replica proxies' database side; `None` uses the production one
+/// against the offline test runtime, which cannot reach any container.
+pub(crate) fn state_with_engine(
+    config: Config,
+    config_path: PathBuf,
+    api_token: ApiToken,
+    instances: InstanceStore,
+    manager: InstanceManager,
+    pool: SqlitePool,
+    engine: Option<crate::subsystems::replicas::engine::EngineHandle>,
+) -> AppState {
+    state_with_runtime(
+        config,
+        config_path,
+        api_token,
+        instances,
+        manager,
+        pool,
+        (
+            DockerRuntime::offline_for_tests(&Default::default(), false),
+            engine,
+        ),
+    )
+}
+
+/// A real Docker test provides both its runtime and the replica engine that uses it.
+pub(crate) fn state_with_runtime(
+    config: Config,
+    config_path: PathBuf,
+    api_token: ApiToken,
+    instances: InstanceStore,
+    manager: InstanceManager,
+    pool: SqlitePool,
+    runtime: (
+        DockerRuntime,
+        Option<crate::subsystems::replicas::engine::EngineHandle>,
+    ),
+) -> AppState {
+    let (docker, engine) = runtime;
+    let docker = docker.with_startup_history(pool.clone());
+    let replica_engine = engine.unwrap_or_else(|| {
+        crate::subsystems::replicas::engine::EngineHandle::new(
+            crate::databases::postgres::replicas::DockerPrimaryEngine::new(docker.clone()),
+        )
+    });
     let config = Arc::new(crate::config::RuntimeConfig::new(config).expect("state should succeed"));
+    let ownership = instances.ownership();
     AppState::new(AppStateData {
         config: Arc::clone(&config),
         config_path,
@@ -29,10 +86,15 @@ pub(crate) fn state(
         manager,
         placements: crate::server::placement::PlacementRepository::new(pool.clone()),
         instance_locks: crate::server::locks::InstanceLocks::default(),
-        docker: DockerRuntime::offline_for_tests(&Default::default(), false)
-            .with_startup_history(pool.clone()),
+        docker,
         import_export_jobs: ImportExportJobs::default(),
         backup_jobs: crate::storage::backup_jobs::BackupJobRepository::new(pool.clone()),
+        replicas: crate::storage::repositories::ReplicaRepository::unloaded(
+            pool.clone(),
+            crate::storage::secrets::SecretStore::ephemeral().expect("ephemeral key"),
+            ownership,
+        ),
+        replica_engine,
         import_uploads: crate::subsystems::import_export::ImportUploadService::with_limits(
             crate::storage::import_uploads::ImportUploadRepository::new(pool),
             config.artifacts.import_upload_max_concurrent,

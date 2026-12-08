@@ -73,9 +73,17 @@ pub(super) async fn handle_postgres_client(
         }
 
         let route = postgres::parse_startup_route(&packet)?;
-        let resolution = resolver
-            .resolve_postgres(&route.user, route.database.as_deref())
-            .await;
+        // A reserved replica-proxy login never reaches the ordinary routes; every other login
+        // costs one in-memory lookup here and resolves exactly as before.
+        let resolution = if resolver.is_proxy_login(&route.user) {
+            resolver
+                .resolve_proxy_postgres(&route.user, route.database.as_deref(), &packet)
+                .await
+        } else {
+            resolver
+                .resolve_postgres(&route.user, route.database.as_deref())
+                .await
+        };
         let (database, target) = match resolution {
             DatabaseRouteResolution::Found { database, target } => (database, target),
             DatabaseRouteResolution::NotFound => {
@@ -111,7 +119,7 @@ pub(super) async fn handle_postgres_client(
     };
 
     let connection_limit = target.connection_limit;
-    let route_revision = target.route_revision;
+    let route_check = target.check();
     let target = target.target;
     let instance_id = target.instance_id.clone();
     let authenticated = client_handshake("postgres", resolver.handshake_slots(), async {
@@ -130,17 +138,11 @@ pub(super) async fn handle_postgres_client(
         else {
             return Ok(None);
         };
-        if !resolver
-            .route_is_current(&instance_id, route_revision)
-            .await
-        {
+        if !resolver.check_is_current(&route_check).await {
             return Err(ListenerError::RouteNotFound);
         }
         backend.authenticate_session(connection_limit)?;
-        if !resolver
-            .route_is_current(&instance_id, route_revision)
-            .await
-        {
+        if !resolver.check_is_current(&route_check).await {
             return Err(ListenerError::RouteNotFound);
         }
         let registration = startup
@@ -210,3 +212,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod proxy_tests;

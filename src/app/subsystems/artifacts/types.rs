@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,18 +61,33 @@ pub struct CreateDownloadRequest {
     pub single_use: Option<bool>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct DownloadUrlResponse {
     pub url: String,
     pub expires_at_unix: i64,
     pub single_use: bool,
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+impl fmt::Debug for DownloadUrlResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadUrlResponse")
+            .field("expires_at_unix", &self.expires_at_unix)
+            .field("single_use", &self.single_use)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 pub struct DownloadQuery {
     pub token: String,
+}
+
+impl fmt::Debug for DownloadQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadQuery").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

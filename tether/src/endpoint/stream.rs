@@ -1,5 +1,3 @@
-//! The byte stream handed to the application.
-
 use std::{
     future::Future,
     io,

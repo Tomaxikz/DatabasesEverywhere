@@ -1,5 +1,6 @@
 pub const AUTHORIZATION_HEADER: &str = "authorization";
 pub const RUST_LOG_ENV: &str = "RUST_LOG";
+pub(crate) const BUILD_COMMIT: Option<&str> = option_env!("DBEV_BUILD_COMMIT");
 pub(crate) const MANAGED_INSTANCE_LIFECYCLE_CONCURRENCY: usize = 8;
 
 pub mod defaults {

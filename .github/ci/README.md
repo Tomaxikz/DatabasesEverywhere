@@ -87,6 +87,31 @@ bash .github/ci/mysql-driver-matrix.sh mysql mysql:8.4 26.7.0
 The MySQL driver matrix is shared by CI and release.
 It checks CLI/JDBC/Hikari, explicit/deferred catalogs, and TLS.
 
+## Replica proxy tests
+
+The proxy lifecycle and physical replication run against real `postgres:18.4` containers
+(three instances with different database names and passwords), the daemon's HTTP handlers, its
+worker and a real gateway listener: attach, seed with and without `wipe`, relay isolation,
+planned switchover under a connected client, rejoin, detach and proxy delete with each member
+authenticating with its original credentials, and restarts during the copy and afterwards.
+Requires Linux, Docker, the image and `psql`:
+
+```bash
+cargo test --locked --lib -- --ignored --test-threads=1 databases::postgres::replicas::integration_tests databases::postgres::integration_tests
+```
+
+The end-to-end replica scenarios alone:
+
+```bash
+cargo test --locked --lib -- --ignored --test-threads=1 databases::postgres::replicas::integration_tests::physical
+```
+
+The unit tests drive every operation through every engine call with the runtime dying there
+(`subsystems::replicas::crash_group_tests`); run replica unit tests repeatedly and at high
+parallelism with `cargo test --locked --lib subsystems::replicas -- --test-threads=64`.
+
+They are opt-in and not part of the ordinary push gate.
+
 ## Shared-pool isolation
 
 Gateway checks need no Docker:

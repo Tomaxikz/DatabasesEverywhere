@@ -203,7 +203,6 @@ pub(super) enum Lookup {
     Wait(DialWatch),
 }
 
-/// What an existing entry offers a caller who wants `address`, if anything.
 pub(super) fn reusable(entry: &Entry, address: SocketAddr) -> Option<Lookup> {
     // The same id at another address is a node that moved; its old entry is replaced.
     if entry.address != address {

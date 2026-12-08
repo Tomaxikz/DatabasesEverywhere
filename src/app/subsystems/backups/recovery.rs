@@ -39,6 +39,12 @@ pub(crate) async fn recover_interrupted_backups(
     let mut summary = BackupRecoverySummary::default();
     for job in jobs {
         let _operation = state.instance_locks.lock(&job.instance_id).await;
+        if state.instances.is_lifecycle_owned(&job.instance_id) {
+            tracing::warn!(job_id = job.job_id, instance_id = %job.instance_id,
+                "online backup recovery skipped for a replica group member; its journal is kept");
+            summary.cleanup_pending += 1;
+            continue;
+        }
         match recover_job(state, &job).await {
             Ok(BackupJobState::Published) => summary.published += 1,
             Ok(BackupJobState::CleanupPending) => summary.cleanup_pending += 1,

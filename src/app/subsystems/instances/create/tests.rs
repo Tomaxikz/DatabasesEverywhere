@@ -72,6 +72,35 @@ async fn create_request_allows_same_database_name_for_a_distinct_route_user() ->
 }
 
 #[tokio::test]
+async fn create_request_honors_the_replica_proxy_login_namespace() -> anyhow::Result<()> {
+    let mut request = create_request(Protocol::Postgres);
+    request.instance_id = "inst_px".to_string();
+    request.username = "px_0123456789abcdef0123".to_string();
+
+    // Unchanged while the feature is off.
+    let (state, _directory) = test_state(Config::default()).await;
+    reject_duplicate_instance(&state, &request).await?;
+
+    let (state, _directory) = test_state(Config {
+        replicas: crate::config::ReplicasConfig {
+            enabled: true,
+            public_host: "db.example.com".to_string(),
+            public_port: None,
+        },
+        ..Default::default()
+    })
+    .await;
+    let error = reject_duplicate_instance(&state, &request)
+        .await
+        .expect_err("the proxy namespace is reserved");
+    assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
+    assert!(error.to_string().contains("reserved for replica proxies"));
+    request.protocol = Protocol::Mysql;
+    reject_duplicate_instance(&state, &request).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_request_rejects_existing_cache_route_for_username() {
     for protocol in [Protocol::Redis, Protocol::Valkey] {
         let (state, _directory) = test_state(Config::default()).await;

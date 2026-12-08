@@ -26,9 +26,14 @@ pub(in super::super) async fn start_known_instances(
     docker: &DockerRuntime,
     instance_locks: &crate::server::locks::InstanceLocks,
 ) -> anyhow::Result<()> {
-    let instances = manager.store().list().await.into_iter().filter(|metadata| {
-        metadata.deployment_mode == crate::server::placement::DeploymentMode::Dedicated
-    });
+    let instances = manager
+        .store()
+        .list_unowned()
+        .await
+        .into_iter()
+        .filter(|metadata| {
+            metadata.deployment_mode == crate::server::placement::DeploymentMode::Dedicated
+        });
     let outcomes = futures::stream::iter(instances)
         .map(|snapshot| async move {
             start_known_instance(config, manager, docker, instance_locks, snapshot).await
@@ -154,12 +159,73 @@ pub(in super::super) async fn start_known_instance(
     };
 
     let _operation = instance_locks.lock(&snapshot.instance_id).await;
-    let Some(mut metadata) = manager.store().get(&snapshot.instance_id).await else {
+    // Ownership can change after the snapshot was taken; decide under the lock.
+    if manager.store().is_lifecycle_owned(&snapshot.instance_id) {
+        return Ok(None);
+    }
+    let Some(metadata) = manager.store().get(&snapshot.instance_id).await else {
         return Ok(None);
     };
     let Some(action) = managed_boot_action(metadata.status, metadata.desired_state) else {
         return Ok(None);
     };
+    if action != snapshot_action {
+        tracing::debug!(
+            instance_id = %metadata.instance_id,
+            snapshot_action = snapshot_action.as_str(),
+            action = action.as_str(),
+            "managed instance boot action changed after acquiring its operation lock"
+        );
+    }
+
+    let limiter = DiskLimiter::with_fuse_root(config.disk.clone(), config.paths.fuse_root())
+        .for_persisted_protocol(metadata.protocol, &metadata.limits.disk_enforcement_method);
+    activate_locked(config, manager, docker, metadata, action, &limiter).await
+}
+
+/// Starts an enrolled replica member's container, preparing its paths and disk limit exactly
+/// as boot does for an ordinary instance. The caller holds the member's instance lock; the
+/// route stays fenced because the instance is owned by its group.
+pub(crate) async fn start_enrolled_member(
+    state: &crate::state::AppState,
+    instance_id: &str,
+) -> anyhow::Result<()> {
+    let Some(metadata) = state.instances.get(instance_id).await else {
+        anyhow::bail!("member instance is not loaded");
+    };
+    // The generic boot reconcile skips owned instances, so a stale `running` is possible.
+    let stored_status = metadata.status;
+    let metadata = reconcile::reconcile_one(metadata, &state.docker).await;
+    let Some(action) = managed_boot_action(metadata.status, metadata.desired_state) else {
+        if metadata.status != stored_status {
+            state.manager.upsert(metadata).await?;
+        }
+        return Ok(());
+    };
+    let limiter =
+        DiskLimiter::with_fuse_root(state.config.disk.clone(), state.config.paths.fuse_root())
+            .for_protocol(metadata.protocol)
+            .for_persisted_method(&metadata.limits.disk_enforcement_method);
+    activate_locked(
+        &state.config,
+        &state.manager,
+        &state.docker,
+        metadata,
+        action,
+        &limiter,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn activate_locked(
+    config: &Config,
+    manager: &InstanceManager,
+    docker: &DockerRuntime,
+    mut metadata: crate::server::metadata::InstanceMetadata,
+    action: ManagedBootAction,
+    disk_limiter: &DiskLimiter,
+) -> anyhow::Result<Option<InstanceStatus>> {
     if let Err(error) = docker.check_autostart(&metadata.instance_id).await {
         tracing::warn!(event = "audit container_autostart_blocked", instance_id = %metadata.instance_id, %error);
         metadata.status = InstanceStatus::Failed;
@@ -173,15 +239,6 @@ pub(in super::super) async fn start_known_instance(
         }
         return Ok(Some(InstanceStatus::Failed));
     }
-    if action != snapshot_action {
-        tracing::debug!(
-            instance_id = %metadata.instance_id,
-            snapshot_action = snapshot_action.as_str(),
-            action = action.as_str(),
-            "managed instance boot action changed after acquiring its operation lock"
-        );
-    }
-
     tracing::info!(
         instance_id = %metadata.instance_id,
         protocol = %metadata.protocol,
@@ -206,12 +263,6 @@ pub(in super::super) async fn start_known_instance(
     } else {
         let paths = InstancePaths::new(&config.paths, &metadata.instance_id)
             .with_context(|| format!("failed to build paths for {}", metadata.instance_id))?;
-        let disk_limiter =
-            DiskLimiter::with_fuse_root(config.disk.clone(), config.paths.fuse_root())
-                .for_persisted_protocol(
-                    metadata.protocol,
-                    &metadata.limits.disk_enforcement_method,
-                );
         let expected_data_source = disk_limiter.container_data_path(&paths.data)?;
         if let Err(error) = docker
             .verify_data_bind(
@@ -232,7 +283,7 @@ pub(in super::super) async fn start_known_instance(
             );
         }
         let scanner_required = crate::server::disk::soft::SoftDiskLimiter::enforcement_required(
-            config.disk.mode,
+            disk_limiter.mode(),
             metadata.protocol,
         ) || (metadata.protocol.engine().fuse_quota_unsupported()
             && metadata.limits.disk_enforcement_method == "fuse_quota");
