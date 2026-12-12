@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use super::{METADATA_KEY_SUFFIX, S3BackupDriver, multipart::UploadScope};
 use crate::server::backup::{
@@ -7,6 +7,10 @@ use crate::server::backup::{
     drivers::{PublicationJournal, PublicationResource},
     io_error, sha256_file, validate_backup_id,
 };
+
+// Replacing the manifest hides the backup in one PUT. Keep this marker until
+// both data objects are gone so a retry never has to guess about an unpublished upload.
+const DELETE_PENDING: &[u8] = br#"{"dbev_delete_pending":true}"#;
 
 impl S3BackupDriver {
     pub async fn preflight(&self) -> Result<(), BackupStoreError> {
@@ -94,19 +98,47 @@ impl S3BackupDriver {
     }
 
     pub async fn inventory(&self, instance_id: &str) -> Result<BackupInventory, BackupStoreError> {
+        self.scan_inventory(instance_id, false).await
+    }
+
+    pub(crate) async fn inventory_for_retention(
+        &self,
+        instance_id: &str,
+    ) -> Result<BackupInventory, BackupStoreError> {
+        self.scan_inventory(instance_id, true).await
+    }
+
+    async fn scan_inventory(
+        &self,
+        instance_id: &str,
+        resume_deletions: bool,
+    ) -> Result<BackupInventory, BackupStoreError> {
         let prefix = self.instance_prefix(instance_id)?;
         let keys = self.list_keys(&prefix).await?;
+        let listed: HashSet<_> = keys.iter().map(String::as_str).collect();
         let mut inventory = BackupInventory::default();
-        for key in keys {
-            if !key.ends_with(METADATA_KEY_SUFFIX) {
+        for key in &keys {
+            let Some(archive) = key.strip_suffix(METADATA_KEY_SUFFIX) else {
                 continue;
-            }
-            match self.get_manifest_by_key(instance_id, &key).await {
-                Ok(manifest) => inventory.backups.push(manifest),
+            };
+            match self.get_manifest_by_key(instance_id, key).await {
+                Ok(Some(manifest)) if listed.contains(archive) => inventory.backups.push(manifest),
+                // Older daemons could leave a manifest behind after removing the archive.
+                // Never prune another backup on its behalf or infer a delete from a listing.
+                Ok(Some(manifest)) => tracing::warn!(
+                    backup_id = %manifest.backup_id,
+                    "ignored S3 backup metadata without a listed archive"
+                ),
+                Ok(None) => {
+                    if resume_deletions && let Some(id) = backup_id_from_metadata_key(&prefix, key)
+                    {
+                        self.finish_delete(instance_id, &id).await?;
+                    }
+                }
                 Err(BackupStoreError::NotFound) => {}
                 // Newer formats are listed opaquely; retention keeps them.
                 Err(BackupStoreError::UnsupportedFormat(reason)) => {
-                    match backup_id_from_metadata_key(&prefix, &key) {
+                    match backup_id_from_metadata_key(&prefix, key) {
                         Some(backup_id) => inventory.unsupported.push(UnsupportedBackup {
                             backup_id,
                             diagnostic: reason,
@@ -159,26 +191,48 @@ impl S3BackupDriver {
         instance_id: &str,
         backup_id: &str,
     ) -> Result<StoredBackup, BackupStoreError> {
+        let manifest = self.published_manifest(instance_id, backup_id).await?;
+        let archive = self.archive_key(instance_id, backup_id)?;
+        self.require_object(&archive).await?;
+        Ok(manifest)
+    }
+
+    async fn published_manifest(
+        &self,
+        instance_id: &str,
+        backup_id: &str,
+    ) -> Result<StoredBackup, BackupStoreError> {
         let key = self.metadata_key(instance_id, backup_id)?;
-        self.get_manifest_by_key(instance_id, &key).await
+        self.get_manifest_by_key(instance_id, &key)
+            .await?
+            .ok_or(BackupStoreError::NotFound)
     }
 
     pub async fn delete(&self, instance_id: &str, backup_id: &str) -> Result<(), BackupStoreError> {
-        // An unsupported format cannot say whether it has a catalog, so an
-        // explicit delete removes every object of the id.
-        let catalog_available = match self.find(instance_id, backup_id).await {
-            Ok(manifest) => manifest.catalog_available,
-            Err(BackupStoreError::UnsupportedFormat(_)) => true,
+        let metadata = self.metadata_key(instance_id, backup_id)?;
+        match self.get_manifest_by_key(instance_id, &metadata).await {
+            // Only explicit deletion may remove a backup in a newer format.
+            Ok(Some(_)) | Err(BackupStoreError::UnsupportedFormat(_)) => {
+                self.put_bytes(&metadata, DELETE_PENDING.to_vec()).await?;
+            }
+            Ok(None) => {} // A previous attempt already hid the backup.
             Err(error) => return Err(error),
-        };
+        }
+        self.finish_delete(instance_id, backup_id).await
+    }
+
+    async fn finish_delete(
+        &self,
+        instance_id: &str,
+        backup_id: &str,
+    ) -> Result<(), BackupStoreError> {
         let archive = self.archive_key(instance_id, backup_id)?;
         let catalog = self.catalog_key(instance_id, backup_id)?;
         let metadata = self.metadata_key(instance_id, backup_id)?;
-        self.delete_object(&archive, true).await?;
-        if catalog_available {
-            self.delete_object(&catalog, true).await?;
+        for key in [archive, catalog, metadata] {
+            self.delete_object(&key, true).await?;
         }
-        self.delete_object(&metadata, false).await
+        Ok(())
     }
 
     pub async fn materialize(
@@ -187,7 +241,8 @@ impl S3BackupDriver {
         backup_id: &str,
         destination: &Path,
     ) -> Result<(), BackupStoreError> {
-        let manifest = self.find(instance_id, backup_id).await?;
+        // The download itself checks that the archive exists.
+        let manifest = self.published_manifest(instance_id, backup_id).await?;
         let key = self.archive_key(instance_id, backup_id)?;
         self.download_file(&key, destination, &manifest).await
     }
@@ -233,12 +288,16 @@ impl S3BackupDriver {
         Ok(published)
     }
 
+    /// Only a pending deletion returns `None`. A missing key is still `NotFound`.
     async fn get_manifest_by_key(
         &self,
         instance_id: &str,
         key: &str,
-    ) -> Result<StoredBackup, BackupStoreError> {
+    ) -> Result<Option<StoredBackup>, BackupStoreError> {
         let bytes = self.get_bytes(key, MAX_METADATA_BYTES).await?;
+        if bytes == DELETE_PENDING {
+            return Ok(None);
+        }
         let manifest = StoredBackup::from_json(&bytes, instance_id, "S3 backup metadata").map_err(
             |error| match error {
                 BackupStoreError::Corrupt(_) => {
@@ -255,7 +314,7 @@ impl S3BackupDriver {
                 "S3 backup metadata key does not match its backup id".to_string(),
             ));
         }
-        Ok(manifest)
+        Ok(Some(manifest))
     }
 }
 

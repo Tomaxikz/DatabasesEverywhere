@@ -59,11 +59,9 @@ fi
 
 run_case() (
   local fs="$1"
-  local temp_root workspace image mount_dir test_root projects_backup projid_backup
-  local project_lock_backup
-  local projects_existed=0
-  local projid_existed=0
-  local project_lock_existed=0
+  local temp_root workspace image mount_dir test_root file
+  local -a existing_xfs_files=() missing_xfs_files=()
+  local restore_xfs_files=0
   local mounted=0
   local optional=0
 
@@ -72,13 +70,10 @@ run_case() (
   image="$workspace/${fs}.img"
   mount_dir="$workspace/mount"
   test_root="$mount_dir/test-root"
-  projects_backup="$workspace/projects.backup"
-  projid_backup="$workspace/projid.backup"
-  project_lock_backup="$workspace/project-quota-lock.backup"
   mkdir -p "$mount_dir"
 
   # Invoked by the EXIT trap below; ShellCheck cannot follow this nested callback.
-  # shellcheck disable=SC2317
+  # shellcheck disable=SC2317,SC2329
   cleanup_case() {
     local status="$1"
     local cleanup_failed=0
@@ -87,26 +82,13 @@ run_case() (
     if (( mounted )); then
       sudo umount "$mount_dir" || cleanup_failed=1
     fi
-    if [[ "$fs" == xfs ]]; then
-      if (( projects_existed )); then
-        sudo cp --preserve=mode,ownership,timestamps "$projects_backup" /etc/projects || cleanup_failed=1
-      else
-        sudo rm -f /etc/projects || cleanup_failed=1
-      fi
-      if (( projid_existed )); then
-        sudo cp --preserve=mode,ownership,timestamps "$projid_backup" /etc/projid || cleanup_failed=1
-      else
-        sudo rm -f /etc/projid || cleanup_failed=1
-      fi
-      if (( project_lock_existed )); then
-        if sudo rm -f /etc/.dbe-project-quota.lock; then
-          sudo cp -a -- "$project_lock_backup" /etc/.dbe-project-quota.lock || cleanup_failed=1
-        else
-          cleanup_failed=1
-        fi
-      else
-        sudo rm -f /etc/.dbe-project-quota.lock || cleanup_failed=1
-      fi
+    if (( restore_xfs_files )); then
+      for file in "${existing_xfs_files[@]}"; do
+        sudo cp -a -- "$workspace/${file##*/}" "$file" || cleanup_failed=1
+      done
+      for file in "${missing_xfs_files[@]}"; do
+        sudo rm -f -- "$file" || cleanup_failed=1
+      done
     fi
     if (( cleanup_failed )); then
       echo "project-quota cleanup was incomplete; preserving $workspace for inspection" >&2
@@ -132,18 +114,19 @@ run_case() (
           return 1
         }
       done
-      if [[ -e /etc/projects ]]; then
-        sudo cp --preserve=mode,ownership,timestamps /etc/projects "$projects_backup"
-        projects_existed=1
-      fi
-      if [[ -e /etc/projid ]]; then
-        sudo cp --preserve=mode,ownership,timestamps /etc/projid "$projid_backup"
-        projid_existed=1
-      fi
-      if [[ -e /etc/.dbe-project-quota.lock || -L /etc/.dbe-project-quota.lock ]]; then
-        sudo cp -a -- /etc/.dbe-project-quota.lock "$project_lock_backup"
-        project_lock_existed=1
-      fi
+      for file in /etc/projects /etc/projid /etc/.dbe-project-quota.lock; do
+        if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
+          echo "XFS smoke test requires a regular file at $file" >&2
+          return 1
+        elif [[ -f "$file" ]]; then
+          sudo cp -a -- "$file" "$workspace/" || return 1
+          existing_xfs_files+=("$file")
+        else
+          missing_xfs_files+=("$file")
+        fi
+      done
+      # Only arm host cleanup after the entire snapshot succeeded, before the first write.
+      restore_xfs_files=1
       sudo touch /etc/projects /etc/projid
       if [[ -n "$engine_protocol" ]]; then
         truncate -s 4G "$image"

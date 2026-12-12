@@ -81,7 +81,10 @@ pub(super) async fn prune_instance_backups(
         .retention_max_age_days
         .saturating_mul(SECONDS_PER_DAY);
     let now = now_unix();
-    let inventory = storage.inventory(instance_id).await.map_err(store_error)?;
+    let inventory = storage
+        .inventory_for_retention(instance_id)
+        .await
+        .map_err(store_error)?;
     if !inventory.unsupported.is_empty() {
         // Never interpreted, so never pruned: surface them instead.
         tracing::warn!(

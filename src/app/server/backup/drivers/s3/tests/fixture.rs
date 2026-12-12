@@ -15,6 +15,7 @@ struct State {
     uploads: BTreeMap<(String, String), BTreeMap<u64, Bytes>>,
     next_id: u64,
     fail: Option<&'static str>,
+    fail_once: Option<(Method, String)>,
     events: Vec<&'static str>,
 }
 
@@ -81,6 +82,10 @@ impl Fixture {
             .objects
             .insert(key, body);
     }
+
+    pub(super) fn fail_once(&self, method: Method, key: String) {
+        self.0.lock().expect("lock should succeed").fail_once = Some((method, key));
+    }
 }
 
 impl State {
@@ -91,6 +96,14 @@ impl State {
         query: &BTreeMap<std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>>,
         body: Bytes,
     ) -> Response {
+        if self
+            .fail_once
+            .as_ref()
+            .is_some_and(|(verb, path)| verb == method && path == key)
+        {
+            self.fail_once = None;
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         if let Some(id) = query.get("uploadId") {
             let handle = (key.to_string(), id.to_string());
             if method == Method::GET {
@@ -204,6 +217,8 @@ impl State {
                 .cloned()
                 .map(IntoResponse::into_response)
                 .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()),
+            Method::HEAD if self.objects.contains_key(key) => StatusCode::OK.into_response(),
+            Method::HEAD => StatusCode::NOT_FOUND.into_response(),
             Method::DELETE => {
                 self.events.push("delete");
                 self.objects.remove(key);

@@ -59,7 +59,7 @@ pub(crate) async fn run_daemon(config_path: PathBuf) -> anyhow::Result<()> {
     let socket_bridge_helper = crate::runtime::socket_bridge::install_helper(&config.paths)
         .await
         .context("failed to install the container socket bridge helper")?;
-    tracing::info!("\n{}", startup_banner());
+    tracing::info!("\n{}", startup_banner(config.tether.enabled));
     for directory in runtime_directories {
         tracing::info!(
             path = %directory.path,

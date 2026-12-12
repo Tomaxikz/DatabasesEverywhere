@@ -14,6 +14,9 @@ section() {
 }
 
 lint() {
+  section "Project quota cleanup regression tests"
+  bash .github/ci/test-project-quota-cleanup.sh
+
   section "Locked Cargo manifests"
   cargo metadata --locked --no-deps --format-version 1 >/dev/null
 

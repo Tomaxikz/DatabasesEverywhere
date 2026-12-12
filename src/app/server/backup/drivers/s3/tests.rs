@@ -9,8 +9,8 @@ use crate::{
     config::{BackupS3Config, SensitiveString},
     databases::protocol::Protocol,
     server::backup::{
-        BackupBundle, BackupLayout, build_manifest, drivers::DiscardJournal, new_backup_id,
-        test_details,
+        BackupBundle, BackupLayout, BackupStorage, build_manifest, drivers::DiscardJournal,
+        new_backup_id, test_details,
     },
 };
 use axum::{
@@ -20,6 +20,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
+use http::Method;
 
 mod fixture;
 mod listing;
@@ -125,6 +126,153 @@ async fn round_trips_a_backup_with_its_catalog() -> anyhow::Result<()> {
         Err(BackupStoreError::NotFound)
     ));
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_delete_marker_leaves_the_backup_restorable() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (driver, store) = Fixture::start().await;
+    let (bundle, manifest) = bundle_with_archive(temp.path(), "inst_one", b"archive", true).await;
+    let id = &manifest.backup_id;
+    driver.commit(&bundle, &manifest, &DiscardJournal).await?;
+    store.fail_once(Method::PUT, driver.metadata_key("inst_one", id)?);
+
+    let error = driver
+        .delete("inst_one", id)
+        .await
+        .expect_err("injected 503");
+    assert!(error.to_string().contains("HTTP 503"), "{error}");
+    assert_eq!(driver.list("inst_one").await?.len(), 1);
+    let restored = temp.path().join("restored");
+    driver.materialize("inst_one", id, &restored).await?;
+    assert_eq!(tokio::fs::read(restored).await?, b"archive");
+    assert!(driver.read_catalog("inst_one", id, 1024).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_deletes_hide_the_backup_and_can_be_retried() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    for suffix in ["", ".catalog.json", ".metadata.json"] {
+        let (driver, store) = Fixture::start().await;
+        let (bundle, manifest) =
+            bundle_with_archive(temp.path(), "inst_one", b"archive", true).await;
+        let id = &manifest.backup_id;
+        driver.commit(&bundle, &manifest, &DiscardJournal).await?;
+        store.fail_once(Method::DELETE, format!("{PREFIX}{id}{suffix}"));
+
+        let error = driver
+            .delete("inst_one", id)
+            .await
+            .expect_err("injected 503");
+        assert!(error.to_string().contains("HTTP 503"), "{error}");
+        let inventory = driver.inventory("inst_one").await?;
+        assert!(inventory.backups.is_empty() && inventory.unsupported.is_empty());
+        assert!(matches!(
+            driver.find("inst_one", id).await,
+            Err(BackupStoreError::NotFound)
+        ));
+        assert!(matches!(
+            driver.read_catalog("inst_one", id, 1024).await,
+            Err(BackupStoreError::NotFound)
+        ));
+        let restored = temp.path().join("restored");
+        assert!(matches!(
+            driver.materialize("inst_one", id, &restored).await,
+            Err(BackupStoreError::NotFound)
+        ));
+        assert!(!restored.exists());
+        assert!(!store.keys().is_empty(), "reads must not resume a delete");
+
+        driver.delete("inst_one", id).await?;
+        assert!(store.keys().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retention_resumes_only_marked_deletes_and_keeps_usable_backups() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (driver, store) = Fixture::start().await;
+    let (old_bundle, old) = bundle_with_archive(temp.path(), "inst_one", b"keep", false).await;
+    let (bundle, latest) = bundle_with_archive(temp.path(), "inst_one", b"delete", true).await;
+    driver.commit(&old_bundle, &old, &DiscardJournal).await?;
+    driver.commit(&bundle, &latest, &DiscardJournal).await?;
+    let id = &latest.backup_id;
+    store.fail_once(Method::DELETE, driver.catalog_key("inst_one", id)?);
+    assert!(driver.delete("inst_one", id).await.is_err());
+
+    // The failed cleanup must not consume a retention slot or authorize deletion of
+    // an archive that is still being published.
+    let uploading = format!("{PREFIX}in-progress");
+    store.insert(uploading.clone(), "upload".into());
+    assert!(matches!(
+        driver.delete("inst_one", "in-progress").await,
+        Err(BackupStoreError::NotFound)
+    ));
+    let storage = BackupStorage::S3(Box::new(driver));
+    let inventory = storage.inventory_for_retention("inst_one").await?;
+    assert_eq!(inventory.backups.len(), 1);
+    assert_eq!(inventory.backups[0].backup_id, old.backup_id);
+    assert!(!store.keys().iter().any(|key| key.contains(id)));
+    assert_eq!(store.get(&uploading), "upload");
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_missing_archives_do_not_count_towards_retention() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (driver, store) = Fixture::start().await;
+    let (bundle, manifest) = bundle_with_archive(temp.path(), "inst_one", b"archive", true).await;
+    let id = &manifest.backup_id;
+    driver.commit(&bundle, &manifest, &DiscardJournal).await?;
+    let archive = driver.archive_key("inst_one", id)?;
+    store.fail_once(Method::HEAD, archive.clone());
+    assert!(matches!(
+        driver.find("inst_one", id).await,
+        Err(BackupStoreError::Remote(_))
+    ));
+    driver.delete_object(&archive, false).await?;
+
+    assert!(
+        driver
+            .inventory_for_retention("inst_one")
+            .await?
+            .backups
+            .is_empty()
+    );
+    assert!(matches!(
+        driver.find("inst_one", id).await,
+        Err(BackupStoreError::NotFound)
+    ));
+    assert_eq!(
+        store.keys().len(),
+        2,
+        "missing data is not a deletion marker"
+    );
+    driver.delete("inst_one", id).await?;
+    assert!(store.keys().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_explicit_delete_can_mark_an_unsupported_backup() -> anyhow::Result<()> {
+    let (driver, store) = Fixture::start().await;
+    let id = "future.physical.tar.gz";
+    let archive = driver.archive_key("inst_one", id)?;
+    let metadata = driver.metadata_key("inst_one", id)?;
+    store.insert(archive.clone(), "archive".into());
+    store.insert(metadata, r#"{"schema_version":99}"#.into());
+    let inventory = driver.inventory_for_retention("inst_one").await?;
+    assert_eq!(inventory.unsupported[0].backup_id, id);
+    assert_eq!(store.keys().len(), 2);
+
+    store.fail_once(Method::DELETE, archive);
+    assert!(driver.delete("inst_one", id).await.is_err());
+    assert!(driver.inventory("inst_one").await?.unsupported.is_empty());
+    driver.delete("inst_one", id).await?;
+    assert!(store.keys().is_empty());
     Ok(())
 }
 

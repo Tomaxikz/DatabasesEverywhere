@@ -597,7 +597,12 @@ pub(super) async fn wait_for_shutdown() -> &'static str {
     }
 }
 
-pub(super) fn startup_banner() -> String {
+pub(super) fn startup_banner(tether_enabled: bool) -> String {
+    let tether = if tether_enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
     format!(
         r#"     ____    ____    ______  _    __
     / __ \  / __ )  / ____/ | |  / /
@@ -610,6 +615,7 @@ pub(super) fn startup_banner() -> String {
 
  RELEASE    {release:<18} API       {api}
  ENGINES    Docker / Podman    NETWORK   private sockets
+ TETHER     {tether}
  DATABASES  PostgreSQL / MySQL / MariaDB / MongoDB
             ClickHouse / Redis / Valkey / Qdrant"#,
         release = env!("CARGO_PKG_VERSION"),
@@ -620,6 +626,12 @@ pub(super) fn startup_banner() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_banner_reports_tether_setting() {
+        assert!(startup_banner(true).contains("\n TETHER     enabled\n"));
+        assert!(startup_banner(false).contains("\n TETHER     disabled\n"));
+    }
 
     fn loopback_config(tether: bool) -> Config {
         let mut config = Config::default();

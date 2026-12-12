@@ -63,7 +63,7 @@ stop_daemon() {
   [ -f "$pid_file" ] || return 0
   pid="$(cat "$pid_file")"
   # Only signal the process this script started with its config.
-  if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' <"/proc/$pid/cmdline" | grep -qF -- "$config"; then
+  if [ -r "/proc/$pid/cmdline" ] && grep -zFxq -- "$config" "/proc/$pid/cmdline"; then
     kill -TERM "$pid" 2>/dev/null || true
     for ((attempt = 0; attempt < 60; attempt++)); do
       kill -0 "$pid" 2>/dev/null || break

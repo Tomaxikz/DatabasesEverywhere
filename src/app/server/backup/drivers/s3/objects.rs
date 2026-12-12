@@ -62,6 +62,17 @@ impl S3BackupDriver {
         Ok(())
     }
 
+    pub(super) async fn require_object(&self, key: &str) -> Result<(), BackupStoreError> {
+        let response = self
+            .client
+            .send(Method::HEAD, key, &[], Bytes::new(), "check object")
+            .await?;
+        if response.status == StatusCode::NOT_FOUND {
+            return Err(BackupStoreError::NotFound);
+        }
+        response.success("check object").map(drop)
+    }
+
     pub(super) async fn get_bytes(
         &self,
         key: &str,

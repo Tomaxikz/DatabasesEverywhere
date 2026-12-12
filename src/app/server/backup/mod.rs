@@ -434,6 +434,17 @@ impl BackupStorage {
         Ok(inventory)
     }
 
+    /// Only a maintenance pass may resume interrupted deletions. Listing stays read-only.
+    pub(crate) async fn inventory_for_retention(
+        &self,
+        instance_id: &str,
+    ) -> Result<BackupInventory, BackupStoreError> {
+        match self {
+            Self::S3(driver) => driver.inventory_for_retention(instance_id).await,
+            _ => self.inventory(instance_id).await,
+        }
+    }
+
     pub async fn purge_unpublished(
         &self,
         instance_id: &str,
